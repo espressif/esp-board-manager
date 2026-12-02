@@ -10,5 +10,7 @@ The following boards are based on ESP32-P4. See the :doc:`Boards Catalog <index>
    :titlesonly:
 
    esp32_p4_eye
+   esp32_p4x_eye
    esp32_p4_function_ev_board
+   esp32_p4x_function_ev_board
    esp32_p4x_c5_function_ev

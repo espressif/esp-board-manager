@@ -43,9 +43,15 @@ Official Development Boards (``espressif/esp_boards``)
    * - :doc:`ESP32-P4-EYE <esp32_p4_eye>`
      - CSI camera, ST7789 LCD, microSD, internal ADC, GPIO buttons, GPIO boot button, knob
      - ESP32-P4 board for vision applications.
+   * - :doc:`ESP32-P4X-EYE <esp32_p4x_eye>`
+     - CSI camera, ST7789 LCD, microSD, internal ADC, GPIO buttons, GPIO boot button, knob
+     - ESP32-P4 board for vision applications with chip revision v3.1 or later.
    * - :doc:`ESP32-P4-Function-EV-Board <esp32_p4_function_ev_board>`
      - DSI display, touch, audio, CSI camera, microSD, GPIO boot button
      - ESP32-P4 multimedia board.
+   * - :doc:`ESP32-P4X-Function-EV-Board <esp32_p4x_function_ev_board>`
+     - DSI display, touch, audio, CSI camera, microSD, GPIO boot button
+     - ESP32-P4 multimedia board with chip revision v3.1 or later.
    * - :doc:`ESP32-S31-Function-CoreBoard-1 <esp32_s31_function_coreboard_1>`
      - ES8311, microphone, speaker interface, WS2812, GPIO boot button
      - Board for connected AIoT prototyping.

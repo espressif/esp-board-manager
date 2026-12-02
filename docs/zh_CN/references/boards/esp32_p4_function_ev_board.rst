@@ -1,5 +1,5 @@
-ESP32-P4-Function-EV-Board v1.5.2
-=================================
+ESP32-P4-Function-EV-Board
+==========================
 
 :link_to_translation:`en:[English]`
 
@@ -18,4 +18,4 @@ ESP32-P4-Function-EV-Board v1.5.2
 BMGR 配置
 ---------
 
-板级配置目录为 ``esp_boards/esp32_p4_function_ev_board``。
+板级配置目录为 ``esp_boards/esp32_p4_function_ev_board``，编译目标为 ESP32-P4 芯片版本 v1.x；ESP32-P4X-Function-EV-Board 请使用 :doc:`esp32_p4x_function_ev_board`。

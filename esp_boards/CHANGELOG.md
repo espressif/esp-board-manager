@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Breaking Changes
+
+- ESP32-P4-Function-EV-Board (`esp32_p4_function_ev_board`) and ESP32-P4-EYE (`esp32_p4_eye`) now build for ESP32-P4 chip revision v1.x (`CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y`, `CONFIG_ESP32P4_REV_MIN_100=y`), which these boards carry. They previously used the ESP-IDF default of revision v3.1 or later, whose firmware does not boot on them. Projects that used these board names for ESP32-P4X boards must switch to the board names below.
+
+### Features
+
+- Added ESP32-P4X-Function-EV-Board (`esp32_p4x_function_ev_board`) and ESP32-P4X-EYE (`esp32_p4x_eye`) for ESP32-P4 chip revision v3.1 or later.
+
 ### Bug Fixes
 
 - Use USB-Serial/JTAG as the primary console on ESP32-C3-DevKit-RUST-1, ESP32-C3-DevKit-RUST-2, ESP32-S3-BOX-Lite, ESP32-S3-EYE, ESP32-P4X-C5-Function-EV-Board, ESP-DualKey and ESP-SensairShuttle. Their only USB port is the chip's USB-Serial/JTAG, which the default console configuration used for output only, so console input never reached the application.
