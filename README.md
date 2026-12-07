@@ -1,11 +1,11 @@
 # ESP Board Manager ecosystem / 生态统计
 
-Updated at / 更新时间: **2026-12-06T23:51:22Z**
+Updated at / 更新时间: **2026-12-07T23:50:11Z**
 
 | Metric / 指标 | Count / 数量 |
 | --- | ---: |
 | Supported boards / 适配的板卡 | 196 |
-| Projects using Board Manager / 支持的项目 | 88 |
+| Projects using Board Manager / 支持的项目 | 90 |
 
 Board totals include the configured board components and manually approved outside models. Reviewed copies and configuration variants count once; pending candidates are excluded. The total does not imply hardware validation.
 
