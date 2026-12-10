@@ -1,0 +1,124 @@
+# Peripherals Configuration for M5Stack StopWatch (SKU C152)
+#
+# Source: M5Stack StopWatch documentation (pin map) + board schematic, and
+# Espressif's m5stack_stopwatch BSP (esp-bsp), which agrees with both.
+# Reference: https://docs.m5stack.com/en/core/StopWatch
+# Schematic: C152-SCH_Stopwatch_PRJ_Main_VA (linked from that page). Sheet 1
+#   is the power tree and I/O map; sheet 3 the ESP32-S3R8 core; sheet 4 the
+#   IMU, RTC, audio, M5IOE1, display FPC, motor, speaker, keys and the rear
+#   expansion headers.
+#
+# Core: ESP32-S3R8 (8 MB octal PSRAM in package) + W25Q128JV 16 MB flash.
+#
+# One I2C bus on GPIO47 (SDA) / GPIO48 (SCL) carries every on-board I2C part:
+# BMI270 IMU (7-bit 0x68), RX8130CE RTC (0x32), ES8311 codec (0x18), the
+# M5IOE1 IO expander (0x4F), the M5PM1 PMIC (0x6E) and the touch controller.
+# The codec sits on the switched AU_L3B rail and reaches the bus through the
+# sheet 4 "I2C HOT PLUG IN" 2N7002DW shifters — electrically still one bus.
+#
+# The SoC does not own the board's rails. The M5IOE1 (a PY32L020 MCU acting
+# as an IO expander) switches the AMOLED rail, the audio rail, the speaker
+# amplifier, the touch and panel resets and the vibration motor; the M5PM1
+# owns the charger, the IMU/RTC rail and Grove 5V. See board_devices.yaml.
+#
+peripherals:
+  - name: i2c_master
+    type: i2c
+    role: master
+    config:
+      port: 0
+      pins:
+        sda: 47
+        scl: 48
+
+  # CO5300 AMOLED panel, QSPI (4 data lines) on SPI2.
+  - name: spi_display
+    type: spi
+    role: master
+    config:
+      spi_bus_config:
+        spi_port: SPI2_HOST
+        sclk_io_num: 40
+        mosi_io_num: 41      # QSPI D0
+        miso_io_num: 42      # QSPI D1
+        quadwp_io_num: 46    # QSPI D2
+        quadhd_io_num: 45    # QSPI D3
+        max_transfer_sz: 434312   # 466 * 466 * RGB565
+
+  # ES8311 audio I2S (standard full-duplex on a single I2S port).
+  - name: i2s_audio_out
+    type: i2s
+    role: master
+    format: std-out
+    config: &i2s_config
+      port: 0
+      sample_rate_hz: 16000
+      mclk_multiple: 256
+      data_bit_width: 16
+      slot_bit_width: I2S_SLOT_BIT_WIDTH_AUTO
+      slot_mode: I2S_SLOT_MODE_STEREO
+      slot_mask: I2S_STD_SLOT_BOTH
+      ws_width: 16
+      pins:
+        mclk: 18
+        bclk: 17
+        ws:   15
+        dout: 21
+        din:  16
+
+  - name: i2s_audio_in
+    type: i2s
+    role: master
+    format: std-in
+    config: *i2s_config
+
+  # KEYA, yellow button (GPIO2, active-low; R61 10K pull-up to 3V3_L2)
+  - name: gpio_button_key_a
+    type: gpio
+    config:
+      pin: 2
+      mode: GPIO_MODE_INPUT
+      pull_up: true
+      pull_down: false
+
+  # KEYB, blue button (GPIO1, active-low; R62 10K pull-up to 3V3_L2)
+  - name: gpio_button_key_b
+    type: gpio
+    config:
+      pin: 1
+      mode: GPIO_MODE_INPUT
+      pull_up: true
+      pull_down: false
+
+  # Vibration motor driver: M5IOE1 IO9 (PYB_MT_PWM) through Q4, with a 100K
+  # pull-down on the gate. GPIO 57 is that expander pin through the
+  # gpio_expander device's gpio_mapping (GPIO 49 + 8); the expander sets its
+  # direction and initial level.
+  - name: gpio_vibration_motor
+    type: gpio
+    config:
+      pin: 57
+      mode: GPIO_MODE_OUTPUT
+      default_level: 0
+
+  # ----------------------------------------------------------------------
+  # Not modeled:
+  # - GPIO38 is the CO5300's tearing-effect OUTPUT (G38_OLED_TE). In QSPI
+  #   mode the panel has no D/C line; the display device uses dc_gpio_num -1.
+  # - BMI270 6-axis IMU (0x68) and RX8130CE RTC (0x32): no bmgr device type;
+  #   i2c_master above is their bus. Both interrupts go to the M5PM1 as
+  #   PMG0_RTC&IMU_INT, not to the SoC. Their 3V3_L1 rail is enabled by the
+  #   M5PM1 (register 0x06 bit 2 in the BSP).
+  # - M5PM1 PMIC (I2C 7-bit 0x6E, PY32L020F15U6): rail enables, charger,
+  #   Grove 5V boost (register 0x06 bit 3 in the BSP) and the power button.
+  #   Its interrupt reaches the SoC on GPIO12 (G12_PY_IRQ).
+  # - The SoC's GPIO14 footprint toward the amplifier (R34) is not fitted;
+  #   the AW8737A is enabled by M5IOE1 IO10 (PYB_SPK_EN) only.
+  # - HY2.0-4P PORT.A: GPIO10 (yellow) / GPIO11 (white), 5V switched by the
+  #   M5PM1.
+  # - Rear 2.54 mm headers: J5 (EXT GPIO3..GPIO8 + 5V in) and J6 (3V3_L2,
+  #   MUX_IO_1, MUX_IO_2, GPIO9, GPIO0/BOOT, GND). MUX_IO_1/2 are a CH442E
+  #   switch: M5IOE1 IO1 low = GPIO43/GPIO44 (UART0, default), high =
+  #   GPIO20/GPIO19 (USB).
+  # - USB Type-C is the ESP32-S3's native USB Serial/JTAG (G19/G20).
+  # ----------------------------------------------------------------------

@@ -47,6 +47,7 @@ Versions `0.6.0` and later of this component require `espressif/esp_board_manage
 | M5PaperS3 | ESP32-S3 | - | SPI | - | GT911 (i2c) | - | - | - | - |
 | M5Stamp S3 | ESP32-S3 | - | - | - | - | - | GPIO button | WS2812 (rmt) | - |
 | M5StickS3 | ESP32-S3 | ES8311 (DAC + ADC) | - | ST7789 (spi) | - | - | GPIO button | - | - |
+| M5Stack StopWatch | ESP32-S3 | ES8311 (DAC + ADC) | - | CO5300 (qspi) | CST816S (i2c) | - | GPIO button | - | - |
 
 ### ESP32
 

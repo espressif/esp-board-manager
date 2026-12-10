@@ -1,0 +1,181 @@
+# Devices Configuration for M5Stack StopWatch (SKU C152)
+#
+# Source: M5Stack StopWatch documentation (pin map) + board schematic, and
+# Espressif's m5stack_stopwatch BSP (esp-bsp).
+# Reference: https://docs.m5stack.com/en/core/StopWatch
+#
+# M5IOE1 pins (schematic PYG1..PYG14 = driver pin 0..13):
+#   0 PYB_MUX_CTR   rear MUX_IO_1/2: low = UART0, high = USB
+#   2 PYB_AU_EN     ES8311 + microphone rail (AU_L3B)
+#   3 PYB_TP_RST    touch reset, active-low
+#   4 PYB_OLED_RST  panel reset, active-low
+#   7 PYB_L3B_EN    AMOLED rail (3V3_L3B)
+#   8 PYB_MT_PWM    vibration motor
+#   9 PYB_SPK_EN    AW8737A amplifier enable
+# The panel and touch resets are expander pins, which a device's reset field
+# cannot name, so stopwatch_power (power_manager.c) pulses them when it powers
+# the panel and the touch on.
+#
+# Audio: one physical ES8311 (mono codec) behind an AW8737A amplifier, split
+# into audio_dac / audio_adc per the dev_audio_codec model (same I2C address,
+# same I2S port).
+#
+devices:
+  - name: gpio_expander
+    chip: m5ioe1
+    type: gpio_expander
+    version: default
+    dependencies:
+      espressif/esp_io_expander_m5ioe1: "^1.0.0"
+    config:
+      max_pins: 14
+      gpio_mapping:
+        enabled: true
+      output_io_mask: [8]          # PYB_MT_PWM, vibration motor
+      output_io_level_mask: [0]
+      input_io_mask: NULL
+    peripherals:
+      - i2c_name: i2c_master
+        i2c_addr: [0x9E]         # M5IOE1 7-bit 0x4F << 1
+
+  # Switches the AMOLED, audio and amplifier rails and pulses the panel and
+  # touch resets through the M5IOE1. Implemented in power_manager.c.
+  - name: stopwatch_power
+    type: power_ctrl
+    sub_type: custom
+    depends_on: gpio_expander
+
+  # ---------- Audio: ES8311 DAC (speaker via AW8737A) ----------
+  - name: audio_dac
+    chip: es8311
+    type: audio_codec
+    power_ctrl_device: stopwatch_power
+    config:
+      adc_enabled: false
+      dac_enabled: true
+      sys_cfg:
+        no_mclk: false
+      dac_cfg:
+        ref_enable: true
+    peripherals:
+      # No pa_name: the amplifier enable is M5IOE1 IO10, handled by
+      # stopwatch_power.
+      - i2s_name: i2s_audio_out
+      - i2c_name: i2c_master
+        address: 0x30           # ES8311 7-bit 0x18 << 1
+        frequency: 400000
+
+  # ---------- Audio: ES8311 ADC (on-board MEMS microphone) ----------
+  - name: audio_adc
+    chip: es8311
+    type: audio_codec
+    power_ctrl_device: stopwatch_power
+    config:
+      adc_enabled: true
+      dac_enabled: false
+      sys_cfg:
+        no_mclk: false
+      adc_cfg:
+        label: [FC, RE]
+    peripherals:
+      - i2s_name: i2s_audio_in
+      - i2c_name: i2c_master
+        address: 0x30
+        frequency: 400000
+
+  # ---------- 1.75" 466x466 AMOLED (CO5300, QSPI) ----------
+  # The visible window starts at GRAM column 6; setup_device.c applies the gap.
+  - name: display_lcd
+    chip: co5300
+    type: display_lcd
+    sub_type: spi
+    power_ctrl_device: stopwatch_power
+    version: default
+    dependencies:
+      espressif/esp_lcd_co5300: "*"
+    config:
+      x_max: 466
+      y_max: 466
+      need_reset: true         # SWRESET; the hardware reset is pulsed by stopwatch_power
+      io_spi_config:
+        cs_gpio_num: 39
+        dc_gpio_num: -1         # QSPI panel: no D/C line, commands in-band
+        spi_mode: 0
+        pclk_hz: 80000000
+        trans_queue_depth: 10
+        lcd_cmd_bits: 32
+        lcd_param_bits: 8
+        flags:
+          quad_mode: true
+      lcd_panel_config:
+        reset_gpio_num: -1      # M5IOE1 IO5 (PYB_OLED_RST), see stopwatch_power
+        rgb_ele_order: LCD_RGB_ELEMENT_ORDER_RGB
+        bits_per_pixel: 16
+        flags:
+          reset_active_high: false
+        vendor_config: NULL
+    peripherals:
+      - spi_name: spi_display
+
+  # ---------- Touch (CST820, CST816S-compatible) ----------
+  # The datasheet part is the CST820; the BSP drives it with the CST816S driver.
+  - name: lcd_touch
+    chip: cst816s
+    type: lcd_touch
+    sub_type: i2c
+    power_ctrl_device: stopwatch_power
+    version: default
+    dependencies:
+      espressif/esp_lcd_touch_cst816s: "*"
+    config:
+      touch_config:
+        x_max: 466
+        y_max: 466
+        rst_gpio_num: -1        # M5IOE1 IO4 (PYB_TP_RST), see stopwatch_power
+        int_gpio_num: 13        # G13_TP_INT
+        levels:
+          reset: 0
+          interrupt: 0
+    peripherals:
+      - i2c_name: i2c_master
+        i2c_addr: [0x2A]        # CST816S 7-bit 0x15 << 1
+
+  # ---------- Vibration motor (M5IOE1 IO9, active-high) ----------
+  - name: vibration_motor
+    type: gpio_ctrl
+    version: default
+    depends_on: gpio_expander
+    config:
+      active_level: 1
+      default_level: 0
+      init_level: 0       # Keep the motor off during device initialization
+    peripherals:
+      - gpio_name: gpio_vibration_motor
+
+  # ---------- KEYA, yellow button (GPIO2, active-low) ----------
+  - name: button_key_a
+    type: button
+    sub_type: gpio
+    version: default
+    config:
+      active_level: 0
+      enable_power_save: false
+      disable_pull: false
+      long_press_time: 2000
+      short_press_time: 100
+    peripherals:
+      - gpio_name: gpio_button_key_a
+
+  # ---------- KEYB, blue button (GPIO1, active-low) ----------
+  - name: button_key_b
+    type: button
+    sub_type: gpio
+    version: default
+    config:
+      active_level: 0
+      enable_power_save: false
+      disable_pull: false
+      long_press_time: 2000
+      short_press_time: 100
+    peripherals:
+      - gpio_name: gpio_button_key_b

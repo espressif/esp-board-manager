@@ -317,6 +317,9 @@ M5Stack 开发板（``espressif/m5stack_boards``）
    * - `M5StickS3 <https://docs.m5stack.com/zh_CN/core/StickS3>`__
      - 音频输入输出、ST7789 LCD、背光、红外输出、两个按键
      - ESP32-S3 可穿戴控制器。
+   * - `M5Stack StopWatch <https://docs.m5stack.com/zh_CN/core/StopWatch>`__
+     - 音频输入输出、CO5300 AMOLED、触摸、振动马达、两个按键
+     - ESP32-S3 可穿戴秒表。
    * - `M5Stack Tab5 <https://docs.m5stack.com/zh_CN/core/Tab5>`__
      - 音频输入输出、MIPI DSI LCD、触摸、摄像头、SDMMC
      - ESP32-P4 平板型开发板。
