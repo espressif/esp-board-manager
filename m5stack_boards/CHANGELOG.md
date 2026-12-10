@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Bug Fixes
+
+- Mirror the M5Dial display horizontally (`mirror_x: true`). `esp_lcd_gc9a01` does not set the GC9A01 source-scan direction, so the image was flipped left to right.
+
 ## 0.6.2
 
 ### Features
