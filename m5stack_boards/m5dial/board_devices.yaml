@@ -14,7 +14,7 @@ devices:
     dependencies:
       espressif/esp_lcd_gc9a01: "*"
     config:
-      mirror_x: false
+      mirror_x: true
       mirror_y: false
       invert_color: true
       x_max: 240
