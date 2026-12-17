@@ -78,12 +78,12 @@ int dev_camera_sub_dvp_deinit(void *device_handle)
     }
 
     dev_camera_config_t *cfg = NULL;
-    esp_board_device_get_config_by_handle(handle, (void **)&cfg);
-    if (cfg) {
-        esp_board_periph_unref_handle(cfg->sub_cfg.dvp.i2c_name);
+    ret = esp_board_device_get_config_by_handle(handle, (void **)&cfg);
+    if (ret == ESP_OK) {
+        ret = cfg ? esp_board_periph_unref_handle(cfg->sub_cfg.dvp.i2c_name) : ESP_ERR_INVALID_STATE;
     }
     free(device_handle);
-    return 0;
+    return ret;
 }
 
 ESP_BOARD_SUBTYPE_ENTRY_IMPLEMENT(camera, dvp, dev_camera_sub_dvp_init, dev_camera_sub_dvp_deinit);

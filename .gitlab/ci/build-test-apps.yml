@@ -4,11 +4,13 @@
   - "espressif/idf:v5.5.5"
   - "espressif/idf:v6.0.3"
   - "espressif/idf:v6.1"
+  - "espressif/idf:v6.2-beta1"
   - "espressif/idf:latest"
 
 # ESP32-S31 is available from IDF v6.1 onward.
 .idf_s31_image_matrix: &idf_s31_image_matrix
   - "espressif/idf:v6.1"
+  - "espressif/idf:v6.2-beta1"
   - "espressif/idf:latest"
 
 # Product boards keep real-board compile coverage. Synthetic boards under

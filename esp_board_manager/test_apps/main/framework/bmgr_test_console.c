@@ -5,11 +5,11 @@
  * See LICENSE file for details.
  */
 
-#if CONFIG_ESP_CONSOLE_NONE
+#if defined(CONFIG_ESP_CONSOLE_NONE) || defined(CONFIG_USB_HS_CONSOLE_USB_CDC_AUTO_INIT)
 #include <stdio.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#endif  /* CONFIG_ESP_CONSOLE_NONE */
+#endif  /* defined(CONFIG_ESP_CONSOLE_NONE) || defined(CONFIG_USB_HS_CONSOLE_USB_CDC_AUTO_INIT) */
 #include "esp_check.h"
 #include "esp_console.h"
 #include "esp_log.h"
@@ -76,7 +76,7 @@ static esp_err_t bmgr_test_console_register_commands(bmgr_test_context_t *ctx)
     return ESP_OK;
 }
 
-#if CONFIG_ESP_CONSOLE_NONE
+#if defined(CONFIG_ESP_CONSOLE_NONE) || defined(CONFIG_USB_HS_CONSOLE_USB_CDC_AUTO_INIT)
 
 static void bmgr_test_console_run_line(const char *line)
 {
@@ -174,7 +174,7 @@ static esp_err_t bmgr_test_console_run_attached(bmgr_test_context_t *ctx)
     }
 }
 
-#endif  /* CONFIG_ESP_CONSOLE_NONE */
+#endif  /* defined(CONFIG_ESP_CONSOLE_NONE) || defined(CONFIG_USB_HS_CONSOLE_USB_CDC_AUTO_INIT) */
 
 esp_err_t bmgr_test_console_start(bmgr_test_context_t *ctx)
 {
@@ -187,7 +187,10 @@ esp_err_t bmgr_test_console_start(bmgr_test_context_t *ctx)
     esp_console_repl_config_t repl_config = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
     repl_config.prompt = BMGR_TEST_CONSOLE_PROMPT;
 
-#if defined(CONFIG_ESP_CONSOLE_UART_DEFAULT) || defined(CONFIG_ESP_CONSOLE_UART_CUSTOM)
+#if defined(CONFIG_USB_HS_CONSOLE_USB_CDC_AUTO_INIT) || defined(CONFIG_ESP_CONSOLE_NONE)
+    (void)repl_config;
+    return bmgr_test_console_run_attached(ctx);
+#elif defined(CONFIG_ESP_CONSOLE_UART_DEFAULT) || defined(CONFIG_ESP_CONSOLE_UART_CUSTOM)
     esp_console_dev_uart_config_t hw_config = ESP_CONSOLE_DEV_UART_CONFIG_DEFAULT();
     ESP_RETURN_ON_ERROR(esp_console_new_repl_uart(&hw_config, &repl_config, &repl), TAG,
                         "Failed to create UART console REPL");
@@ -199,12 +202,9 @@ esp_err_t bmgr_test_console_start(bmgr_test_context_t *ctx)
     esp_console_dev_usb_serial_jtag_config_t hw_config = ESP_CONSOLE_DEV_USB_SERIAL_JTAG_CONFIG_DEFAULT();
     ESP_RETURN_ON_ERROR(esp_console_new_repl_usb_serial_jtag(&hw_config, &repl_config, &repl), TAG,
                         "Failed to create USB serial JTAG console REPL");
-#elif CONFIG_ESP_CONSOLE_NONE
-    (void)repl_config;
-    return bmgr_test_console_run_attached(ctx);
 #else
     return ESP_ERR_NOT_SUPPORTED;
-#endif  /* defined(CONFIG_ESP_CONSOLE_UART_DEFAULT) || defined(CONFIG_ESP_CONSOLE_UART_CUSTOM) */
+#endif  /* defined(CONFIG_USB_HS_CONSOLE_USB_CDC_AUTO_INIT) || defined(CONFIG_ESP_CONSOLE_NONE) */
 
     ret = bmgr_test_console_register_commands(ctx);
     if (ret != ESP_OK) {

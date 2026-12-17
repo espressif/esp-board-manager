@@ -138,6 +138,7 @@ LEDC PWM 控制完整字段
 
 - 设备引用的 ``ledc`` 外设名称必须与 ``board_peripherals.yaml`` 中的实例名一致，并且名称需以 ``ledc`` 或 ``ledc_`` 开头。
 - ``default_percent`` 只用于初始化时设置 duty；运行时改变亮度需要应用重新调用 LEDC 驱动设置 duty 并更新通道。
+- BMGR 的 ``ledc`` 外设与 ``ledc_ctrl`` 设备不会调用 ``ledc_fade_func_install()`` 安装全局 fade 服务。运行时直接调整占空比请使用 ``ledc_set_duty()`` 与 ``ledc_update_duty()``；如需使用硬件渐变或调用 ``ledc_set_duty_and_update()``，请由应用在拿到句柄后自行调用一次 ``ledc_fade_func_install()`` 并管理其生命周期，否则驱动会返回 ``ESP_ERR_INVALID_STATE``。
 - ``ledc_ctrl`` 去初始化时会调用 ``ledc_stop``，停止电平参数为 ``0``。
 - 修改 YAML 后需要重新执行 ``idf.py bmgr -b <board>``。
 

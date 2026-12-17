@@ -129,7 +129,7 @@ Official Development Boards (``espressif/esp_boards``)
      - Development kit for Wi-Fi Mesh and sensing applications.
    * - :doc:`ESP32-P4X-C5-Function-EV-Board <esp32_p4x_c5_function_ev>`
      - ESP32-P4 and ESP32-C5, display, touch, audio, camera, GPIO boot button
-     - Board for multi-chip multimedia application evaluation.
+     - Board for multi-chip multimedia application evaluation with ESP32-P4 chip revision v3.1 or later.
    * - :doc:`ESP32-PICO-DevKitM-2 <esp32_pico_devkitm_2>`
      - ESP32-PICO-MINI-02, USB-UART, GPIO headers
      - Compact board based on ESP32-PICO modules.

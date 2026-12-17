@@ -7,17 +7,24 @@
 
 #pragma once
 
+#include "esp_err.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif  /* __cplusplus */
 
 /**
- * @brief  Test FS_FAT device
+ * @brief  Verify file I/O and list the root directory of the configured FAT device
  *
- *         This function tests the FS_FAT device functionality.
- *         It performs file I/O operations and directory listing.
+ *         Each successful init is paired with one deinit, including on test failure.
+ *
+ * @return
+ *       - ESP_OK    The test and cleanup succeeded.
+ *       - ESP_FAIL  File I/O, content verification or directory listing failed.
+ *       - Others    The first device or configuration error, or a cleanup error
+ *                   if the test succeeded.
  */
-void test_fs_fat_device(void);
+esp_err_t test_fs_fat_device(void);
 
 #ifdef __cplusplus
 }

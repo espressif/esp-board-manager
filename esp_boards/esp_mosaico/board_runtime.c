@@ -10,7 +10,7 @@
  *
  * Generated YAML is the v1.0 pin map. This hook runs from
  * esp_board_runtime_pre_init(), applies revision descriptor changes and installs
- * BOARD-layer camera ops.
+ * BOARD-layer touch and camera ops.
  * Driver handles are created later, when a peripheral is initialized.
  *
  * Pin map follows esp-mosaico-bsp (v1.1 uses the v1.2 pins):
@@ -32,6 +32,12 @@
 #include "esp_log.h"
 #include "sdkconfig.h"
 #include "soc/soc_caps.h"
+#if defined(CONFIG_ESP_BOARD_DEV_LCD_TOUCH_SUB_I2C_SUPPORT) && CONFIG_ESP_BOARD_DEV_LCD_TOUCH_SUB_I2C_SUPPORT
+#include "dev_lcd_touch.h"
+#define MOSAICO_HAS_TOUCH  1
+#else
+#define MOSAICO_HAS_TOUCH  0
+#endif  /* defined(CONFIG_ESP_BOARD_DEV_LCD_TOUCH_SUB_I2C_SUPPORT) && CONFIG_ESP_BOARD_DEV_LCD_TOUCH_SUB_I2C_SUPPORT */
 #if SOC_USB_SERIAL_JTAG_SUPPORTED
 #include "hal/usb_serial_jtag_ll.h"
 #endif  /* SOC_USB_SERIAL_JTAG_SUPPORTED */
@@ -56,6 +62,7 @@ extern ESP_BOARD_TABLE_CONST esp_board_device_desc_t g_esp_board_devices[];
 #define MOSAICO_VCC_GPIO            GPIO_NUM_60
 #define MOSAICO_VCC_RAMP_HZ         100000
 #define MOSAICO_VCC_RAMP_MS         50
+#define MOSAICO_TOUCH_RETRY_MS      40
 #define MOSAICO_XCLK_SETTLE_MS      20
 /* Camera D2 is GPIO33, which is also the USB Serial/JTAG D- pad. Set to 0 to
  * leave USB Serial/JTAG attached for A/B testing. */
@@ -354,6 +361,22 @@ static int mosaico_camera_deinit(void *device_handle)
 }
 #endif  /* MOSAICO_HAS_CAMERA */
 
+#if MOSAICO_HAS_TOUCH
+static int mosaico_touch_init(void *cfg, int cfg_size, void **device_handle)
+{
+    int ret = dev_lcd_touch_init(cfg, cfg_size, device_handle);
+    if (ret == 0 || device_handle == NULL || *device_handle != NULL) {
+        return ret;
+    }
+
+    /* CST9220 can NACK its address or identification command after a VCC cycle.
+     * Retry once while the touch device still holds the shared supply. */
+    ESP_LOGW(TAG, "Retrying CST9220 initialization after %d ms", MOSAICO_TOUCH_RETRY_MS);
+    vTaskDelay(pdMS_TO_TICKS(MOSAICO_TOUCH_RETRY_MS));
+    return dev_lcd_touch_init(cfg, cfg_size, device_handle);
+}
+#endif  /* MOSAICO_HAS_TOUCH */
+
 esp_err_t esp_board_runtime_pre_init(void)
 {
     mosaico_rev_t rev = MOSAICO_REV_V1_0;
@@ -374,6 +397,22 @@ esp_err_t esp_board_runtime_pre_init(void)
         return ret;
     }
 #endif  /* MOSAICO_HAS_BATTERY_MONITOR */
+
+#if MOSAICO_HAS_TOUCH
+    if (rev == MOSAICO_REV_V1_2) {
+        const esp_board_device_desc_t *touch = g_esp_board_devices;
+        while (touch && touch->name && strcmp(touch->name, "lcd_touch") != 0) {
+            touch = touch->next;
+        }
+        if (touch && touch->name && touch->chip && touch->type && touch->sub_type &&
+            strcmp(touch->chip, "cst9220") == 0 && strcmp(touch->type, "lcd_touch") == 0 && strcmp(touch->sub_type, "i2c") == 0) {
+            ret = esp_board_device_set_ops("lcd_touch", mosaico_touch_init, dev_lcd_touch_deinit);
+            if (ret != ESP_OK) {
+                return ret;
+            }
+        }
+    }
+#endif  /* MOSAICO_HAS_TOUCH */
 
 #if MOSAICO_HAS_CAMERA
     const esp_board_device_desc_t *camera = g_esp_board_devices;

@@ -2,19 +2,26 @@
 Tests for unified board metadata generation.
 """
 
-from pathlib import Path
+import logging
 import sys
+from pathlib import Path
 
+import pytest
 import yaml
 
 
-def test_board_metadata_file_contains_direct_device_and_peripheral_io(bmgr_root, tmp_path):
+@pytest.mark.parametrize('device_init_skip', [False, True])
+@pytest.mark.parametrize('peripheral_init_skip', [False, True])
+def test_board_metadata_file_contains_direct_device_and_peripheral_io(
+    bmgr_root, tmp_path, caplog, device_init_skip, peripheral_init_skip,
+):
     sys.path.insert(0, str(bmgr_root))
     from gen_bmgr_config_codes import BoardConfigGenerator
+    from generators.utils.soc_capability_query import clear_soc_capabilities, configure_soc_capabilities
 
     periph_yaml = tmp_path / 'board_peripherals.yaml'
     periph_yaml.write_text(
-        """
+        f"""
 peripherals:
   - name: i2c_master
     type: i2c
@@ -25,9 +32,10 @@ peripherals:
         scl: 23
   - name: uart_debug
     type: uart
+    init_skip: {str(peripheral_init_skip).lower()}
     config:
       uart_num: 0
-      tx_io_num: 43
+      tx_io_num: 26
       rx_io_num: 44
 """.strip()
         + '\n',
@@ -36,11 +44,12 @@ peripherals:
 
     dev_yaml = tmp_path / 'board_devices.yaml'
     dev_yaml.write_text(
-        """
+        f"""
 devices:
   - name: camera
     type: camera
     sub_type: csi
+    init_skip: {str(device_init_skip).lower()}
     dependencies:
       espressif/esp_cam_sensor: "*"
     peripherals:
@@ -57,14 +66,17 @@ devices:
         encoding='utf-8',
     )
 
-    generator = BoardConfigGenerator(bmgr_root)
-    generator.project_root = str(tmp_path)
-
-    peripherals_dict, periph_name_map, _ = generator.process_peripherals(str(periph_yaml))
-    generator.process_devices(str(dev_yaml), peripherals_dict, periph_name_map)
-
     output_path = tmp_path / 'components' / 'gen_bmgr_codes' / 'gen_board_metadata.yaml'
-    generator.write_board_metadata('unit_test_board', 'esp32p4', str(output_path))
+    configure_soc_capabilities(bmgr_root / 'private_inc' / 'soc_capability_catalog', '6.1.0', 'esp32p4')
+    try:
+        generator = BoardConfigGenerator(bmgr_root)
+        generator.project_root = str(tmp_path)
+
+        peripherals_dict, periph_name_map, _ = generator.process_peripherals(str(periph_yaml))
+        generator.process_devices(str(dev_yaml), peripherals_dict, periph_name_map)
+        generator.write_board_metadata('unit_test_board', 'esp32p4', str(output_path))
+    finally:
+        clear_soc_capabilities()
 
     output_text = output_path.read_text(encoding='utf-8')
     metadata = yaml.safe_load(output_text)
@@ -90,6 +102,18 @@ devices:
     assert '\ndevices:\n  camera:\n' in output_text
     assert '\nperipherals:\n  i2c_master:\n' in output_text
     assert '\n\n  uart_debug:\n' in output_text
+    assert 'init_skip' not in metadata['devices']['camera']
+    assert 'init_skip' not in metadata['peripherals']['uart_debug']
+
+    device_marker = ' [init_skip=true]' if device_init_skip else ''
+    peripheral_marker = ' [init_skip=true]' if peripheral_init_skip else ''
+    expected_warning = (
+        f'  [1] IO conflict: camera (camera).reset_io{device_marker} <-> '
+        f'uart_debug (uart).tx_io_num{peripheral_marker} on GPIO 26'
+    )
+    with caplog.at_level(logging.WARNING):
+        assert generator.metadata_generator.report_io_conflict_warnings(generator.logger) == 1
+    assert (generator.logger.name, logging.WARNING, expected_warning) in caplog.record_tuples
 
 
 def test_adc_metadata_skips_io_when_adc_channel_map_is_missing(bmgr_root, monkeypatch):

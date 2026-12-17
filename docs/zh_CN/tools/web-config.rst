@@ -8,7 +8,7 @@ Board Manager 网页配置工具支持新建板级配置、导入已有配置、
 网页链接
 ----------------
 
-乐鑫板卡管理器网页配置工具（https://board-manager.espressif.com ）
+乐鑫板卡管理器网页配置工具（https://board-manager.espressif.com/zh-hans/configurator ）
 
 .. figure:: ../../_static/tools/bmgr_web.png
    :align: center
@@ -48,7 +48,7 @@ Board Manager 网页配置工具支持新建板级配置、导入已有配置、
 反馈入口
 ----------------
 
-首页底部提供两个反馈入口：
+首页底部提供两个反馈入口（见上方界面截图底部按钮）：
 
-- **反馈网页使用问题**：反馈网页工具本身的使用问题，入口为 https://board-manager.espressif.com/debug-collector/feedback 。
-- **反馈板卡调试经验**：提交开发板适配与调试过程中的经验，入口为 https://board-manager.espressif.com/debug-collector/board-tips 。
+- **反馈网页使用问题**：点击首页底部的 **反馈网页使用问题** 按钮，通过弹窗反馈网页工具本身的使用问题。
+- **分享板卡调试经验**：点击首页底部的 **分享板卡调试经验** 按钮，或直接访问 https://board-manager.espressif.com/zh-hans/board-tips ，提交开发板适配与调试过程中的经验。

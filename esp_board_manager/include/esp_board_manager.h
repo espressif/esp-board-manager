@@ -118,8 +118,9 @@ esp_err_t esp_board_manager_init(void);
 /**
  * @brief  Get peripheral handle by name
  *
- *         Retrieves a peripheral handle that has been initialized by the board manager
- *         The board manager must be initialized before calling this function
+ *         Borrows the initialized peripheral handle without adding a reference.
+ *         Lookup failure clears the output pointer. Stop using the handle before
+ *         the final release, even if cleanup later fails.
  *
  * @param[in]   periph_name    Peripheral name
  * @param[out]  periph_handle  Pointer to store the peripheral handle
@@ -134,8 +135,9 @@ esp_err_t esp_board_manager_get_periph_handle(const char *periph_name, void **pe
 /**
  * @brief  Get device handle by name
  *
- *         Retrieves a device handle that has been initialized by the board manager
- *         The board manager must be initialized before calling this function
+ *         Borrows the initialized device handle without adding a reference.
+ *         Lookup failure clears the output pointer. Stop using the handle before
+ *         the final release, even if cleanup later fails.
  *
  * @param[in]   dev_name       Device name
  * @param[out]  device_handle  Pointer to store the device handle
@@ -245,8 +247,9 @@ esp_err_t esp_board_manager_init_device_by_name(const char *dev_name);
 /**
  * @brief  Deinitialize a specific device by name
  *
- *         Deinitializes a single device by name. The device must exist and be
- *         initialized. This function is useful for selective cleanup
+ *         Releases one reference. A dependency check may reject the request
+ *         without changing the device. Once final cleanup starts, discard all
+ *         borrowed handles even if cleanup fails. See esp_board_device_deinit().
  *
  * @param[in]  dev_name  Device name to deinitialize
  *
@@ -285,7 +288,8 @@ esp_err_t esp_board_manager_print_board_info(void);
  *
  *         Deinitializes all devices first, then all peripherals. This destroys
  *         driver handles only; BOARD/APP overrides and prepare state are kept.
- *         The manager init flag is cleared so init may run again.
+ *         Successful cleanup allows the manager to be initialized again.
+ *         If final cleanup fails, restart before reusing the failed resource.
  *
  * @return
  *       - ESP_OK                          On success

@@ -19,6 +19,10 @@ BMGR 默认按如下顺序扫描，\ **同名开发板以后扫描到的来源�
 
    向下递归 N 层：从给定根目录出发，最多展开 N 层子目录，超出部分不再展开。
 
+例如，在 ``main/idf_component.yml`` 中用 ``override_path`` 将 ``espressif/esp_boards`` 指向本地板包。覆盖生效后，BMGR 会跳过 ``managed_components/espressif__esp_boards`` 中的整份旧板包，包括其中的 ``board_amend.yaml``。即使本地板包只包含一块板，BMGR 也不会从旧板包补齐其他板。其他组件和 ``-c`` 目录中的同名板仍可独立选择。
+
+如果板包声明了 ``rules`` 或 ``matches``，BMGR 会用 IDF 组件管理器判断条件。条件不满足时跳过该本地路径。若选板时还缺少判断所需的配置，BMGR 会保留两个来源。对于依赖目标芯片的条件，可以在选板前设置 ``IDF_TARGET``。
+
 执行 ``idf.py bmgr -l`` 可列出当前工程识别到的全部开发板及其来源标记。
 
 .. note::

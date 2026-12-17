@@ -23,8 +23,7 @@ static esp_err_t run_gpio_expander_io(bmgr_test_context_t *ctx, int argc, char *
     (void)ctx;
     (void)argc;
     (void)argv;
-    test_dev_gpio_expander();
-    return ESP_OK;
+    return test_dev_gpio_expander();
 }
 #endif  /* CONFIG_ESP_BOARD_DEV_GPIO_EXPANDER_SUPPORT */
 
@@ -35,7 +34,7 @@ void bmgr_register_gpio_expander_cases(void)
         {
             .name = "gpio_expander.io",
             .group = "gpio_expander",
-            .help = "Run GPIO expander test",
+            .help = "Read GPIO expander state",
             .resources = {
                 BMGR_TEST_RESOURCE_REQUIRED(BMGR_TEST_NAME_GPIO_EXPANDER),
             },

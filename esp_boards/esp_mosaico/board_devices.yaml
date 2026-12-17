@@ -95,6 +95,7 @@ devices:
                                 # played ~1.6 dB hotter than the level requested.
         active_level: 1
       - i2s_name: i2s_audio_out
+        clk_src: I2S_CLK_SRC_APLL
       - i2c_name: i2c_master
         address: 0x32           # ES8311 7-bit 0x19 << 1
         frequency: 400000
@@ -113,6 +114,7 @@ devices:
         label: [FC, RE]
     peripherals:
       - i2s_name: i2s_audio_in
+        clk_src: I2S_CLK_SRC_APLL
       - i2c_name: i2c_master
         address: 0x32
         frequency: 400000
@@ -134,6 +136,9 @@ devices:
     config:
       x_max: 480
       y_max: 480
+      area_align_x: 4
+      area_align_y: 2
+      te_gpio_num: 43
       need_reset: true
       io_spi_config:
         cs_gpio_num: 50

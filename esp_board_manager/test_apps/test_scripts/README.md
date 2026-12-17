@@ -28,8 +28,8 @@ host_tests/
 - `test_dev_gpio_ctrl_runtime.py` checks initial-level selection, invalid configurations,
   reinitialization, and GPIO-write failure cleanup against the real device source with UBSan.
 - `test_interactive_controls.py` checks button selection, callback cleanup, IO
-  dispatch, and console argument handling. Its board/driver boundary functions
-  are simulated, but their BMGR declarations come from the production headers.
+  dispatch, console argument handling, and camera case selection. It simulates
+  board and driver calls using BMGR declarations from the production headers.
 - `../host_tests/runtime_override/run_host_test.sh` compiles the real manager, device,
   peripheral, runtime-state, and custom power-controller sources. The revision
   generator suite invokes this runner with generated revision-apply code.
@@ -47,6 +47,18 @@ scheduling do not verify electrical behavior, real concurrency, network traffic,
 or operation on a physical board.
 
 ## Interactive hardware controls
+
+### Camera deinitialization while busy
+
+On a camera board, restart and run `case run camera.deinit_busy` before
+`bmgr init` or any other camera initialization. The case needs the only camera
+reference. All `case run-all` variants skip it, including `--include-manual`.
+
+The case keeps the V4L2 device open during the last camera deinitialization.
+After the driver rejects deinitialization, the case closes its file descriptor
+and checks that the manager rejects both handle lookup and reinitialization.
+The case owns the camera reference so the runner never retries deinitialization.
+**Restart the board before running other tests**, even if the case passes.
 
 ### LCD LVGL touch input
 

@@ -7,108 +7,130 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
 #include <sys/stat.h>
+#include "esp_err.h"
 #include "esp_log.h"
+#include "sdmmc_cmd.h"
 #include "dev_fs_fat.h"
 #include "esp_board_device.h"
 #include "esp_board_manager.h"
-#include "esp_board_manager_defs.h"
 #include "bmgr_test_names.h"
-
-#ifdef CONFIG_ESP_BOARD_DEV_FS_FAT_SUB_SDMMC_SUPPORT
-#include "sdmmc_cmd.h"
-#include "driver/sdmmc_host.h"
-#endif  /* CONFIG_ESP_BOARD_DEV_FS_FAT_SUB_SDMMC_SUPPORT */
+#include "test_dev_fs_fat.h"
 
 static const char *TAG = "TEST_FS_FAT";
 
-void test_fs_fat_device(void)
+static esp_err_t verify_file(const char *path)
 {
-    const char *test_str = "Hello FS_FAT!\n";
-    char read_buf[64] = {0};
-    const char *test_filename = "/sdcard/test_fs_fat.txt";
-    const char *device_name = BMGR_TEST_NAME_FS_FAT;
-    ESP_LOGI(TAG, "=== Starting FS_FAT Device Tests ===");
-    ESP_LOGI(TAG, "=== Testing FS_FAT Device ===");
+    static const char data[] = "Hello FS_FAT!\n";
+    const size_t len = sizeof(data) - 1;
+    FILE *file = fopen(path, "wb");
+    if (file == NULL) {
+        ESP_LOGE(TAG, "Failed to create %s: %s", path, strerror(errno));
+        return ESP_FAIL;
+    }
+    size_t written = fwrite(data, 1, len, file);
+    if (fclose(file) != 0 || written != len) {
+        ESP_LOGE(TAG, "Failed to write or close %s", path);
+        return ESP_FAIL;
+    }
+    ESP_LOGI(TAG, "Test file written successfully");
 
-    /* Initialize FS_FAT device */
-    esp_err_t ret = esp_board_device_init(BMGR_TEST_NAME_FS_FAT);
+    file = fopen(path, "rb");
+    if (file == NULL) {
+        ESP_LOGE(TAG, "Failed to open %s for reading: %s", path, strerror(errno));
+        return ESP_FAIL;
+    }
+    /* Read one extra byte so a matching prefix cannot hide trailing data. */
+    char buf[sizeof(data)];
+    size_t bytes_read = fread(buf, 1, sizeof(buf), file);
+    int read_error = ferror(file);
+    if (fclose(file) != 0 || read_error) {
+        ESP_LOGE(TAG, "Failed to read or close %s", path);
+        return ESP_FAIL;
+    }
+    if (bytes_read != len || memcmp(buf, data, len) != 0) {
+        ESP_LOGE(TAG, "File content verification failed for %s", path);
+        return ESP_FAIL;
+    }
+    ESP_LOGI(TAG, "File content verification passed");
+    return ESP_OK;
+}
+
+static esp_err_t test_mount(const char *mount_point)
+{
+    char path[300];
+    int n = snprintf(path, sizeof(path), "%s/test_fs_fat.txt", mount_point);
+    if (n < 0 || (size_t)n >= sizeof(path)) {
+        ESP_LOGE(TAG, "Invalid test file path");
+        return ESP_ERR_INVALID_SIZE;
+    }
+    esp_err_t ret = verify_file(path);
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to initialize FS_FAT device");
-        return;
+        return ret;
     }
 
-    /* Test FS_FAT functionality */
-    ESP_LOGI(TAG, "FS_FAT device initialized successfully");
+    ESP_LOGI(TAG, "FS_FAT root directory contents:");
+    DIR *dir = opendir(mount_point);
+    if (dir == NULL) {
+        ESP_LOGE(TAG, "Failed to open directory: %s", strerror(errno));
+        return ESP_FAIL;
+    }
+    while (true) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (entry == NULL) {
+            if (errno != 0) {
+                ESP_LOGE(TAG, "Failed to read directory: %s", strerror(errno));
+                ret = ESP_FAIL;
+            }
+            break;
+        }
+        struct stat st;
+        n = snprintf(path, sizeof(path), "%s/%s", mount_point, entry->d_name);
+        if (n >= 0 && (size_t)n < sizeof(path) && stat(path, &st) == 0) {
+            ESP_LOGI(TAG, "%s - %ld bytes", entry->d_name, (long)st.st_size);
+        } else {
+            ESP_LOGI(TAG, "%s", entry->d_name);
+        }
+    }
+    if (closedir(dir) != 0) {
+        ESP_LOGE(TAG, "Failed to close directory: %s", strerror(errno));
+        ret = ESP_FAIL;
+    }
+    return ret;
+}
 
-    /* Get device handle and show device information */
+esp_err_t test_fs_fat_device(void)
+{
+    const char *device_name = BMGR_TEST_NAME_FS_FAT;
+    esp_err_t ret = esp_board_device_init(device_name);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to initialize %s: %s", device_name, esp_err_to_name(ret));
+        return ret;
+    }
+
     void *device_handle = NULL;
     ret = esp_board_manager_get_device_handle(device_name, &device_handle);
-    if (ret == ESP_OK && device_handle) {
-        ESP_LOGI(TAG, "Device handle obtained successfully");
-        sdmmc_card_print_info(stdout, ((dev_fs_fat_handle_t *)device_handle)->card);
+    const dev_fs_fat_handle_t *handle = device_handle;
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to get %s handle: %s", device_name, esp_err_to_name(ret));
+    } else if (handle == NULL || handle->card == NULL || handle->mount_point == NULL || !handle->mount_point[0]) {
+        ESP_LOGE(TAG, "Invalid FAT handle for %s", device_name);
+        ret = ESP_ERR_INVALID_STATE;
     } else {
-        ESP_LOGE(TAG, "Failed to get device handle");
-    }
-
-    /* Show device information */
-    esp_board_device_show(device_name);
-
-    /* Test file write operation */
-    FILE *f = fopen(test_filename, "w");
-    if (f) {
-        fprintf(f, "%s", test_str);
-        fclose(f);
-        ESP_LOGI(TAG, "Test file written successfully");
-    } else {
-        ESP_LOGE(TAG, "Failed to create test file: %s", strerror(errno));
-        goto cleanup;
-    }
-
-    /* Test file read operation */
-    f = fopen(test_filename, "r");
-    if (f) {
-        size_t bytes_read = fread(read_buf, 1, sizeof(read_buf) - 1, f);
-        read_buf[bytes_read] = '\0';  // Ensure null termination
-        fclose(f);
-        ESP_LOGI(TAG, "Read from file: %s", read_buf);
-
-        /* Compare written and read data */
-        if (strcmp(test_str, read_buf) == 0) {
-            ESP_LOGI(TAG, "File content verification passed");
-        } else {
-            ESP_LOGE(TAG, "File content verification failed!");
-            ESP_LOGE(TAG, "Expected: %s", test_str);
-            ESP_LOGE(TAG, "Got: %s", read_buf);
+        sdmmc_card_print_info(stdout, handle->card);
+        ret = esp_board_device_show(device_name);
+        if (ret == ESP_OK) {
+            ret = test_mount(handle->mount_point);
         }
-    } else {
-        ESP_LOGE(TAG, "Failed to read test file: %s", strerror(errno));
     }
 
-    /* List directory contents */
-    ESP_LOGI(TAG, "FS_FAT root directory contents:");
-    DIR *dir = opendir("/sdcard");
-    if (dir) {
-        struct dirent *entry;
-        while ((entry = readdir(dir)) != NULL) {
-            struct stat st;
-            char fullpath[300];
-            snprintf(fullpath, sizeof(fullpath), "/sdcard/%s", entry->d_name);
-
-            if (stat(fullpath, &st) == 0) {
-                ESP_LOGI(TAG, "%s - %ld bytes", entry->d_name, st.st_size);
-            } else {
-                ESP_LOGI(TAG, "%s", entry->d_name);
-            }
-        }
-        closedir(dir);
-    } else {
-        ESP_LOGE(TAG, "Failed to open directory: %s", strerror(errno));
+    esp_err_t deinit_ret = esp_board_device_deinit(device_name);
+    if (deinit_ret != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to deinitialize %s: %s", device_name, esp_err_to_name(deinit_ret));
     }
-
-cleanup:
-    /* Cleanup */
-    esp_board_device_deinit(device_name);
-    ESP_LOGI(TAG, "FS_FAT device deinitialized");
-    ESP_LOGI(TAG, "=== FS_FAT Device Tests Complete ===");
+    return ret == ESP_OK ? deinit_ret : ret;
 }

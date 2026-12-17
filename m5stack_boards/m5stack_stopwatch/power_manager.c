@@ -13,9 +13,14 @@
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "esp_err.h"
+#include "sdkconfig.h"
 #include "esp_board_device.h"
 #include "esp_io_expander.h"
 #include "dev_power_ctrl.h"
+
+#ifdef CONFIG_ESP_BOARD_DEV_GPIO_EXPANDER_SUPPORT
+#include "dev_gpio_expander.h"
+#endif  /* CONFIG_ESP_BOARD_DEV_GPIO_EXPANDER_SUPPORT */
 
 static const char *TAG = "STOPWATCH_POWER_CTRL";
 
@@ -38,6 +43,7 @@ typedef enum {
 typedef struct {
     esp_io_expander_handle_t  expander;
     uint32_t                  held[STOPWATCH_HOLDER_MAX];  /* rails each consumer holds */
+    bool                      lcd_reset_done;
     bool                      touch_on;
 } stopwatch_power_ctx_t;
 
@@ -55,18 +61,27 @@ static uint32_t stopwatch_rails_held(const stopwatch_power_ctx_t *ctx, int skip)
 static int stopwatch_power_init(const dev_power_ctrl_config_t *config, void **context)
 {
     (void)config;
-    esp_io_expander_handle_t *expander = NULL;
-    esp_err_t err = esp_board_device_get_handle("gpio_expander", (void **)&expander);
-    if (err != ESP_OK || expander == NULL || *expander == NULL) {
+    void *device_handle = NULL;
+    esp_err_t err = esp_board_device_get_handle("gpio_expander", &device_handle);
+    if (err != ESP_OK || device_handle == NULL) {
         ESP_LOGE(TAG, "M5IOE1 expander not available");
         return err != ESP_OK ? err : ESP_ERR_INVALID_STATE;
+    }
+#if defined(DEV_GPIO_EXPANDER_HAS_TYPED_HANDLE)
+    esp_io_expander_handle_t expander = ((const dev_gpio_expander_handles_t *)device_handle)->expander_handle;
+#else
+    esp_io_expander_handle_t expander = *(const esp_io_expander_handle_t *)device_handle;
+#endif  /* defined(DEV_GPIO_EXPANDER_HAS_TYPED_HANDLE) */
+    if (expander == NULL) {
+        ESP_LOGE(TAG, "M5IOE1 expander not available");
+        return ESP_ERR_INVALID_STATE;
     }
 
     stopwatch_power_ctx_t *ctx = calloc(1, sizeof(stopwatch_power_ctx_t));
     if (ctx == NULL) {
         return ESP_ERR_NO_MEM;
     }
-    ctx->expander = *expander;
+    ctx->expander = expander;
 
     /* set_level refuses input pins, so switch to output first. The M5IOE1 init
      * clears the output register, so the rails come up off and the resets held. */
@@ -108,13 +123,16 @@ static esp_err_t stopwatch_pulse_reset(esp_io_expander_handle_t expander, uint32
     }
     vTaskDelay(pdMS_TO_TICKS(10));
     err = esp_io_expander_set_level(expander, pin, 1);
-    vTaskDelay(pdMS_TO_TICKS(settle_ms));
+    if (err == ESP_OK) {
+        vTaskDelay(pdMS_TO_TICKS(settle_ms));
+    }
     return err;
 }
 
 /* The audio rail is shared by audio_dac and audio_adc, so a rail goes low only
  * when no consumer still holds it. Power-on runs on every init of a consumer,
- * including a repeated one, so a reset is pulsed only when the consumer was off. */
+ * including a repeated one, so a reset is pulsed only when the consumer was off
+ * or a previous reset failed. */
 static int stopwatch_power_set_power(void *context, const char *device_name, bool power_on)
 {
     stopwatch_power_ctx_t *ctx = (stopwatch_power_ctx_t *)context;
@@ -157,18 +175,33 @@ static int stopwatch_power_set_power(void *context, const char *device_name, boo
     esp_err_t err = ESP_OK;
     if (after & ~before) {
         err = esp_io_expander_set_level(ctx->expander, after & ~before, 1);
-    }
-    if (err == ESP_OK && (before & ~after)) {
-        err = esp_io_expander_set_level(ctx->expander, before & ~after, 0);
-    }
-    /* Same timing as the CO5300 driver's own hardware reset. */
-    if (err == ESP_OK && (after & ~before & STOPWATCH_L3B_EN)) {
-        err = stopwatch_pulse_reset(ctx->expander, STOPWATCH_LCD_RST, 150);
-    }
-    if (err == ESP_OK) {
+        if (err != ESP_OK) {
+            return err;
+        }
+        /* The rail is now driven high; record it before reset so an explicit
+         * power-off can still cut power if the reset transaction fails. */
         ctx->held[holder] = want;
     }
-    return err;
+    if (before & ~after) {
+        err = esp_io_expander_set_level(ctx->expander, before & ~after, 0);
+        if (err != ESP_OK) {
+            return err;
+        }
+    }
+    if (holder == STOPWATCH_HOLDER_LCD) {
+        if (!power_on) {
+            ctx->lcd_reset_done = false;
+        } else if (!ctx->lcd_reset_done) {
+            /* Same timing as the CO5300 driver's own hardware reset. */
+            err = stopwatch_pulse_reset(ctx->expander, STOPWATCH_LCD_RST, 150);
+            if (err != ESP_OK) {
+                return err;
+            }
+            ctx->lcd_reset_done = true;
+        }
+    }
+    ctx->held[holder] = want;
+    return ESP_OK;
 }
 
 static const dev_power_ctrl_custom_ops_t s_stopwatch_power_ops = {

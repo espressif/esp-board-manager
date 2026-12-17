@@ -3,7 +3,7 @@ ESP32-P4X-C5-Function-EV-Board
 
 :link_to_translation:`zh_CN:[中文]`
 
-Board for multi-chip multimedia application evaluation. Onboard capabilities include: ESP32-P4 and ESP32-C5, display, touch, audio, camera, GPIO boot button.
+Board for multi-chip multimedia application evaluation with ESP32-P4 chip revision v3.1 or later. Onboard capabilities include: ESP32-P4 and ESP32-C5, display, touch, audio, camera, GPIO boot button.
 
 Onboard Capabilities
 --------------------
@@ -18,4 +18,4 @@ The complete hardware guide is available at `ESP32-P4X-C5-Function-EV-Board <htt
 BMGR Configuration
 ------------------
 
-The board definition is in ``esp_boards/esp32_p4x_c5_function_ev``.
+The board definition is in ``esp_boards/esp32_p4x_c5_function_ev``. It builds for ESP32-P4 chip revision v3.1 or later.

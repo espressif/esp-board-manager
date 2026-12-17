@@ -35,6 +35,13 @@ def project(identifier=10, name='user/app', revision='a'):
             'revision': revision, 'evidence': [{'url': 'https://github.com/{}/blob/{}/idf_component.yml'.format(name, revision)}]}
 
 
+def indirect(component='vendor/pack', path='main/idf_component.yml', version='0.3.5', revision='a' * 40):
+    return {'kind': 'indirect', 'path': path, 'blob_sha': 'c' * 40,
+            'url': 'https://github.com/user/app/blob/{}/{}'.format(revision, path),
+            'component': component, 'requirement': '^' + version, 'versions': [version],
+            'registry_url': 'https://components.espressif.com/components/{}/versions/{}/dependencies'.format(component, version)}
+
+
 def snapshot(at='2026-11-15T23:00:00Z', known=None, candidates=None, projects=None):
     known = [board()] if known is None else known
     candidates = [] if candidates is None else candidates
@@ -105,6 +112,103 @@ class EcosystemHistoryTests(unittest.TestCase):
             self.assertEqual(result['latest'][section][0]['id'], previous['latest'][section][0]['id'])
         self.assertEqual(result['latest']['projects'][0]['url'], 'https://github.com/new-owner/renamed')
         self.assertIn('/tree/b/', result['latest']['boards'][0]['url'])
+
+    def test_baseline_keeps_one_matching_link_pair_per_intermediary_in_stable_order(self):
+        app = project(revision='a' * 40)
+        first = indirect(path='a/idf_component.yml')
+        later = indirect(path='z/idf_component.yml', version='0.3.4')
+        other = indirect('example/boards')
+        app['evidence'] += [later, other, first]
+        result = history.build_history(None, snapshot(projects=[app]), run())
+        rendered = history.render_changes(result)
+        self.assertEqual(result['entries'][0]['added']['projects'], [])
+        self.assertIn('(https://github.com/user/app)', rendered)
+        for row in (first, other):
+            self.assertEqual(rendered.count('(' + row['url'] + ')'), 1)
+            self.assertEqual(rendered.count('(' + row['registry_url'] + ')'), 1)
+        self.assertNotIn(later['url'], rendered)
+        self.assertNotIn(later['registry_url'], rendered)
+        self.assertLess(rendered.index(other['registry_url']), rendered.index(first['registry_url']))
+        app['evidence'].reverse()
+        reordered = history.build_history(None, snapshot(projects=[app]), run())
+        self.assertEqual(reordered['latest'], result['latest'])
+        self.assertEqual(history.render_changes(reordered), rendered)
+
+    def test_refreshed_indirect_links_follow_the_repository_id_through_removal_and_return(self):
+        empty = history.build_history(None, snapshot(projects=[]), run())
+        new = indirect()
+        app = dict(project(revision='a' * 40), evidence=[new])
+        added = history.build_history(empty, snapshot('2026-11-16T00:00:00Z', projects=[app]), run('101'))
+        current = indirect(version='0.4.0', revision='b' * 40)
+        app.update(revision='b' * 40, evidence=[current])
+        refreshed = history.build_history(added, snapshot('2026-11-16T01:00:00Z', projects=[app]), run('102'))
+        self.assertEqual(refreshed['entries'][-1]['added']['projects'], [])
+        self.assertEqual(refreshed['entries'][-1]['removed']['projects'], [])
+        self.assertNotIn(current['url'], history.render_changes(refreshed))
+        removed = history.build_history(refreshed, snapshot('2026-11-16T02:00:00Z', projects=[]), run('103'))
+        returned = history.build_history(removed, snapshot('2026-11-16T03:00:00Z', projects=[app]), run('104'))
+        for action, run_id, row, entry_index in [('added', '101', new, 1), ('removed', '103', current, 3),
+                                                 ('added', '104', current, 4)]:
+            self.assertEqual(returned['entries'][entry_index][action]['projects'][0]['id'], 'project-10')
+            for rendered in (history.render_changes(returned, run_id), history.render_history(returned)):
+                self.assertIn('(' + row['url'] + ')', rendered)
+                self.assertIn('(' + row['registry_url'] + ')', rendered)
+        self.assertNotIn(new['url'], history.render_changes(removed))
+
+    def test_schema_one_direct_project_can_gain_indirect_evidence_without_an_addition(self):
+        previous = history.build_history(None, snapshot(), run())
+        direct_entity = {'id': 'project-10', 'name': 'user/app', 'url': 'https://github.com/user/app',
+                         'identities': [['project', '10']]}
+        self.assertEqual(previous['latest']['projects'], [direct_entity])
+        self.assertIn('| user/app | [Source 1](https://github.com/user/app) |', history.render_changes(previous))
+        row = indirect()
+        app = dict(project(revision='a' * 40), evidence=[row])
+        current = history.build_history(previous, snapshot('2026-11-16T00:00:00Z', projects=[app]), run('101'))
+        self.assertEqual(current['schema_version'], 1)
+        self.assertEqual(current['entries'][-1]['added']['projects'], [])
+        self.assertEqual(current['entries'][-1]['removed']['projects'], [])
+        only_direct = history.build_history(current, snapshot('2026-11-16T01:00:00Z'), run('102'))
+        self.assertEqual(only_direct['latest']['projects'], [direct_entity])
+        self.assertEqual(only_direct['entries'][-1]['added']['projects'], [])
+        self.assertEqual(only_direct['entries'][-1]['removed']['projects'], [])
+
+    def test_legacy_github_source_lists_still_render_with_their_original_labels(self):
+        previous = history.build_history(None, snapshot(), run())
+        links = ['https://github.com/user/app', 'https://github.com/user/app/blob/main/main/idf_component.yml']
+        previous['latest']['projects'][0]['sources'] = links
+        self.assertIn('[Source 1]({}) · [Source 2]({})'.format(*links), history.render_changes(previous))
+        links[1] = 'https://other.example/idf_component.yml'
+        with self.assertRaises(ValueError):
+            history.render_changes(previous)
+
+    def test_indirect_snapshot_rejects_unpinned_unrelated_or_mismatched_links(self):
+        row = indirect()
+        changes = [
+            {'url': row['url'].replace('github.com/', 'github.com.example.org/')},
+            {'url': row['url'].replace('/user/app/', '/unrelated/project/')},
+            {'url': row['url'].replace('a' * 40, 'main')},
+            {'url': row['url'].replace('a' * 40, 'b' * 40)},
+            {'path': 'other/idf_component.yml'},
+            {'versions': ['0.3.4']},
+            {'component': 'other/pack'},
+            {'registry_url': row['registry_url'].replace('.com/', '.com.example.org/')},
+            {'registry_url': row['registry_url'].replace('/dependencies', '/readme')},
+        ]
+        for changeset in changes:
+            app = dict(project(revision='a' * 40), evidence=[dict(row, **changeset)])
+            with self.subTest(changeset=changeset), self.assertRaises(ValueError):
+                history.build_history(None, snapshot(projects=[app]), run())
+
+    def test_links_from_existing_indirect_history_are_validated_before_rendering(self):
+        row = indirect()
+        app = dict(project(revision='a' * 40), evidence=[row])
+        baseline = history.build_history(None, snapshot(projects=[app]), run())
+        for field, value in [('manifest_url', 'https://other.example/idf_component.yml'),
+                             ('registry_url', row['registry_url'].replace('/vendor/pack/', '/other/pack/'))]:
+            altered = copy.deepcopy(baseline)
+            altered['latest']['projects'][0]['indirect_sources']['vendor/pack'][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                history.render_changes(altered)
 
     def test_review_identity_survives_representative_change_and_transition_to_known_component(self):
         previous = history.build_history(None, snapshot(known=[], candidates=[candidate()]), run())

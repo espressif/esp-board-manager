@@ -24,8 +24,8 @@ Key Behaviors
 - ``depends_on`` **declares initialization dependencies between devices**: When a device is configured with ``depends_on``, :cpp:func:`esp_board_device_init` recursively initializes the listed dependencies before initializing that device, regardless of declaration order in YAML. There is no need to manually order those devices in ``board_devices.yaml``. If a dependency has already been initialized through another path (``ref_count > 0``), it is not re-created. A device may declare multiple dependencies of any type.
 - **Deinitialization converges by reference count**: Both devices and peripherals maintain an internal reference count (``ref_count``). Reinitializing the same object does not create a new instance; it increments the reference count. The resource is only actually released when the count drops to zero.
 - ``init_skip`` **skips automatic initialization**: For a device or peripheral with ``init_skip: true``, :cpp:func:`esp_board_manager_init` does not automatically create its runtime handle. Initialize a skipped device with :cpp:func:`esp_board_manager_init_device_by_name`. Initialize a skipped peripheral with :cpp:func:`esp_board_periph_init`, or by initializing a device that references it. Then obtain the handle with :cpp:func:`esp_board_manager_get_device_handle` or :cpp:func:`esp_board_manager_get_periph_handle`.
-- ``power_ctrl_device`` **controls device power-on sequencing**: When a device declares ``power_ctrl_device``, BMGR triggers a power-on action through the corresponding ``power_ctrl`` device before initializing this device; a power-off action is triggered during deinitialization. ``power_ctrl_device`` is a device-to-device reference specifically for power supply control; the referenced device must be of type ``power_ctrl``. Compared to ``depends_on``, ``power_ctrl_device`` additionally triggers power-on and power-off actions and provides the runtime power control API :cpp:func:`esp_board_device_power_ctrl`, so its effect is not limited to ensuring initialization order.
-- Using ``depends_on`` and ``power_ctrl_device`` together ensures that even when a device is initialized individually via :cpp:func:`esp_board_manager_init_device_by_name`, initialization will not fail due to power supply or other dependency issues.
+- ``power_ctrl_device`` **selects the power controller**. BMGR requests power before driver initialization. If automatic power-on fails and the controller rolls back cleanly, BMGR logs a warning and still tries to initialize the driver. A controller with incomplete cleanup blocks initialization. If the driver starts, later init calls retry power-on.
+- Each device instance holds its own reference to a shared power controller. If ``depends_on`` and ``power_ctrl_device`` name the same controller, the device holds one reference. When the last user releases the controller, BMGR calls its cleanup function. The controller implementation determines whether cleanup switches off the supply.
 
 BMGR's runtime model does not compress all initialization logic into a single ``init()`` call; instead, it organizes the initialization order according to the board description, while preserving runtime behaviors such as reference counting, deferred initialization, inter-device dependencies, and power control.
 
@@ -48,18 +48,21 @@ While prepare remains usable, each device or peripheral follows these rules:
    * - Init fails, resources are released, and the initializer returns a NULL handle
      - Clear the resource's ownership record
      - Fix the cause and retry init
-   * - Init fails, resources remain, and the initializer returns a non-NULL handle
-     - Keep the handle, config, and dependency references without exposing a usable handle; reject subsequent init and deinit for this resource with ``ESP_ERR_INVALID_STATE``
-     - BMGR cannot recover this resource; restart before using it again
-   * - Init succeeds, but a later normal deinit fails
-     - Keep the original handle and reference count
-     - Retry deinit
+   * - A device still depends on the device being released
+     - Reject the request before calling the driver. Keep the handle and reference count unchanged.
+     - Release the dependent device first
+   * - Init fails with a non-NULL output handle, or dependency rollback fails
+     - Keep the configuration and any outstanding dependencies. No usable handle is published.
+     - Restart before using the affected resource again
+   * - The last reference is released and the driver or a dependency fails during cleanup
+     - Return the error. The reference count stays at zero and the old handle is invalid.
+     - Discard borrowed handles. Restart before using the affected resource again.
 
-The second case blocks that resource without changing prepare to a failed state on its own. Its dependencies and power resources may also remain held. If retained resources also cause prepare to fail, the global restrictions in :ref:`bmgr-prepare-failure` apply.
+For example, a display driver may delete a panel successfully and then fail to release its I2C bus. Stop using the panel before the final deinit call. The error does not establish that the panel still exists.
 
-BMGR detects retained resources from an initialization error with a non-NULL output handle. It does not inspect whether the driver completed rollback. Resources left unreported by the initializer cannot be detected automatically.
+After incomplete cleanup, BMGR logs ``restart required``. Further init and deinit calls for the affected resource return ``ESP_ERR_INVALID_STATE``. Handle lookups fail and clear the output pointer. Configuration and driver overrides stay locked. Bulk cleanup reports an error without invoking the failed callback again. BMGR skips bulk peripheral cleanup because a failed device may still own a bus. Independent resources can still be released by name. The application decides when to restart.
 
-When resources remain after an init failure, BMGR logs ``restart required`` and rejects subsequent init/deinit for that resource until the system restarts. The first init failure follows the API's existing error-return rules; there is no dedicated error code indicating that a restart is needed. The framework does not call ``esp_restart()`` automatically; the application decides whether to restart.
+These restrictions apply to the affected resources. Other independent devices remain usable unless prepare itself fails as described in :ref:`bmgr-prepare-failure`. An initializer must report incomplete rollback by returning an error and a non-NULL handle. BMGR cannot detect failures hidden by the driver.
 
 The bulk entry points :cpp:func:`esp_board_device_init_all` and :cpp:func:`esp_board_periph_init_all` complete prepare before traversing descriptors, including when every descriptor has ``init_skip: true``. A prepare error is returned immediately. After prepare succeeds, individual driver errors are logged and initialization continues with the remaining resources.
 

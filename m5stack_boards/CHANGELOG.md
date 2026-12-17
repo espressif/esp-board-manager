@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-beta1
 
 ### Features
 
@@ -10,6 +10,11 @@
 
 - Mirror the M5Dial display horizontally (`mirror_x: true`). `esp_lcd_gc9a01` does not set the GC9A01 source-scan direction, so the image was flipped left to right.
 - Use USB-Serial/JTAG as the primary console on AtomS3, AtomS3R and M5Dial. Their only USB port is the chip's USB-Serial/JTAG, which the default console configuration used for output only, so console input never reached the application.
+
+### Modifications
+
+- Declare `espressif/esp_board_manager >= 0.7.6` in `idf_component.yml` so projects pulling `m5stack_boards` enforce the minimum compatible Board Manager version.
+- Read `expander_handle` from `dev_gpio_expander_handles_t` in M5Stack CoreS3 and StopWatch custom power managers when built with `esp_board_manager` `1.0.0-beta1` or later, while retaining compatibility with `0.7.6`.
 
 ## 0.6.2
 

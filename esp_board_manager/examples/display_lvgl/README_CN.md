@@ -6,11 +6,15 @@
 
 本例程介绍了如何使用 `esp_board_manager` 初始化屏幕，获取设备的句柄，并结合 `esp_lvgl_adapter` 组件在开发板上运行 LVGL 测试 UI 的例子。
 
+LVGL 绘制局部更新区域前，例程根据生成的 LCD 配置中的 `area_align_x` 和 `area_align_y` 对齐该区域。`te_gpio_num` 记录面板防撕裂（TE）信号的接线。TE 同步由应用另行配置。
+
 ## 环境配置
 
-### 默认 IDF 分支
+### ESP-IDF 版本要求
 
-本例程支持 IDF release/v5.4（>= v5.4.4）、release/v5.5（>= v5.5.3）以及 release/v6.0 及更新分支。
+本例程支持 ESP-IDF v5.5.3 及以上的 v5.5 版本，以及 v6.0 和更新版本。ESP-IDF v5.4 无法满足 `esp_lvgl_adapter` 的依赖要求。
+
+在 ESP-IDF v5.5.3 或 v5.5.4 上，组件管理器可选择 `esp_lvgl_adapter` 0.7.0。若工程固定使用 0.7.1 至 0.8.0 之间的版本，则需使用 ESP-IDF v5.5.5 或更高版本。
 
 ### 硬件要求
 
@@ -37,57 +41,17 @@ pip install esp-bmgr-assist
 pip install --upgrade esp-bmgr-assist  # 当提示需要更新时执行此命令
 ```
 
-- 进入基于 LVGL 驱动屏幕的测试工程存放位置
-
-```shell
-cd $YOUR_GMF_PATH/packages/esp_board_manager/examples/display_lvgl
-```
+进入下载的 `display_lvgl` 工程目录。如果使用仓库源码，从仓库根目录执行 `cd esp_board_manager/examples/display_lvgl`。
 
 ### 编译与烧录
 
-- 列出当前可见的开发板
+运行 `idf.py bmgr -l` 查看可用板卡。选择带 LCD 和触摸输入的板卡。以下命令以 `esp32_s3_korvo_2_3` 为例。
 
 ```bash
-idf.py bmgr -l
-```
-
-输出示例：
-
-```text
-ℹ️  Board Components:
-  espressif/esp_boards:
-    [1] esp32_c3_lyra
-    [2] esp32_lyrat_4_3
-    [3] esp32_lyrat_mini_1_1
-    [4] esp32_p4_eye
-    [5] esp32_p4_function_ev_board
-    [6] esp32_s31_function_coreboard_1
-    [7] esp32_s31_korvo_1
-    [8] esp32_s3_box_3
-    [9] esp32_s3_box_lite
-    [10] esp32_s3_korvo_2_3
-    [11] esp32_s3_lcd_ev_board
-    [12] esp_vocat_1_0
-    [13] esp_vocat_1_2
-```
-
-以上输出示例基于 `esp_boards` 0.5.2 的开发板列表和排序。不同 `esp_boards` 版本或自定义开发板依赖可能会使列表和序号变化，使用时以 `idf.py bmgr -l` 的实际输出为准。
-
-- 选择开发板：
-
-```bash
-idf.py bmgr -b <board_index|board_name>
-```
-
-例如选择 `esp32_s3_korvo_2_3`：
-
-```bash
-idf.py bmgr -b 10
-# 或
 idf.py bmgr -b esp32_s3_korvo_2_3
 ```
 
-首次执行 `idf.py bmgr` 时，组件会根据本工程 `main/idf_component.yml` 中声明的 `espressif/esp_board_manager` 依赖自动下载。
+该板的 BOOT 按键和 LCD 共用 GPIO0。生成时，`[init_skip=true]` 表示 BMGR 跳过该按键 GPIO 的自动初始化。使用 LCD 时，请勿手动启用该按键。
 
 > [!NOTE]
 > 如果切换为其他 `esp_board_manager` 支持的开发板，请按相同步骤执行并替换板型名称/索引。
@@ -112,41 +76,16 @@ idf.py -p PORT flash monitor
 
 ### 功能和用法
 
-- 例程开始运行后，将自动初始化显示屏并在屏幕上运行 LVGL 测试 UI（包含多个维度的压力测试等）。输出日志如下：
+例程启动后，LCD 依次显示品红、青色、蓝色和白色测试画面。触摸输入可用时，确认每种颜色显示正确，并在三秒内点按 **PASS**。颜色显示异常时点按 **FAIL**。任一画面失败或超时，整组测试都会判为失败。没有触摸输入的开发板上，每个画面都会等待超时。
 
-```c
-I (829) BMGR_DISPLAY_LVGL: Starting LVGL Example
-...
-I (889) DEV_DISPLAY_LCD: Initializing LCD display: display_lcd, chip: st7789, sub_type: i80
-I (899) DEV_DISPLAY_LCD_SUB_I80: Initializing I80 LCD display: display_lcd, chip: st7789
-I (1029) DEV_DISPLAY_LCD: Successfully initialized LCD display: display_lcd (sub_type: i80), panel: 0x3fce9f40, io: 0x3c0b09e8
-I (1029) BOARD_MANAGER: Device display_lcd initialized
-...
-I (1049) BMGR_DISPLAY_LVGL: Initializing LVGL adapter...
-I (1059) LVGL: Starting LVGL task
-I (1059) BOARD_DEVICE: Device handle display_lcd found, Handle: 0x3fce9b14 TO: 0x3fce9b14
-I (1069) BOARD_DEVICE: Device display_lcd config found: 0x3c0a4ba0 (size: 184)
-I (1079) BMGR_DISPLAY_LVGL: Running LVGL Test UI
-I (1079) lvgl_test_ui: Starting LCD LVGL test sequence
-I (1089) lvgl_test_ui: Testing Magenta screen
-I (1109) lvgl_test_ui: cleanup_ui_elements done
-I (4219) lvgl_test_ui: cleanup_ui_elements done
-I (4719) lvgl_test_ui: Testing Cyan screen
-I (4719) lvgl_test_ui: cleanup_ui_elements done
-I (7819) lvgl_test_ui: cleanup_ui_elements done
-I (8319) lvgl_test_ui: Testing Blue screen
-I (8319) lvgl_test_ui: cleanup_ui_elements done
-I (11419) lvgl_test_ui: cleanup_ui_elements done
-I (11919) lvgl_test_ui: Testing White screen
-I (11919) lvgl_test_ui: cleanup_ui_elements done
-I (15019) lvgl_test_ui: cleanup_ui_elements done
-I (15519) lvgl_test_ui: show_test_results start
-I (15519) lvgl_test_ui: show_test_results UI update done
-I (18519) lvgl_test_ui: show_test_results done
-I (18519) lvgl_test_ui: Test sequence completed. Result: FAIL.
-I (18519) BMGR_DISPLAY_LVGL: Example Finished. Exiting app_main...
-...
-I (18629) main_task: Returned from app_main()
+### 预期日志消息
+
+四种颜色均通过时，串口监视器会显示以下关键消息。
+
+```text
+BMGR_DISPLAY_LVGL: Running LVGL Test UI
+lvgl_test_ui: Test sequence completed. Result: PASS.
+BMGR_DISPLAY_LVGL: Example Finished. Exiting app_main...
 ```
 
 ## 故障排除

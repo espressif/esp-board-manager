@@ -43,8 +43,7 @@ static esp_err_t run_fs_fat(bmgr_test_context_t *ctx, int argc, char **argv)
     (void)ctx;
     (void)argc;
     (void)argv;
-    test_fs_fat_device();
-    return ESP_OK;
+    return test_fs_fat_device();
 }
 #endif  /* CONFIG_ESP_BOARD_DEV_FS_FAT_SUPPORT */
 
@@ -78,8 +77,7 @@ void bmgr_register_fs_cases(void)
 #endif  /* CONFIG_ESP_BOARD_DEV_FS_SPIFFS_SUPPORT */
 
 #ifdef CONFIG_ESP_BOARD_DEV_FS_FAT_SUPPORT
-    /* fs.fat manages its own init/deinit (with fs_fat -> fs_sdcard fallback),
-     * so it does not declare requires. */
+    /* fs.fat acquires and releases its own device reference. */
     const bmgr_test_case_t fat_cases[] = {
         {
             .name = "fs.fat",

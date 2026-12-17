@@ -146,3 +146,7 @@ def parse(name: str, full_config: dict, peripherals_dict=None) -> dict:
             'sub_cfg': sub_cfg,
         },
     }
+
+
+def get_defines(name: str, parse_result: dict) -> dict:
+    return {'MAX_LEDS': parse_result['struct_init']['strip_config']['max_leds']}

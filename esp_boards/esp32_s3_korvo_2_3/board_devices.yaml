@@ -7,7 +7,7 @@ devices:
       adc_enabled: false
       dac_enabled: true
       sys_cfg:
-        no_mclk: true
+        no_mclk: false
 
     # Power amplifier configuration
     peripherals:

@@ -57,7 +57,7 @@ devices:
     config:
       dac_enabled: true
       sys_cfg:
-        no_mclk: true
+        no_mclk: false
       dac_cfg:
         ref_enable: true
     peripherals:
@@ -91,7 +91,7 @@ devices:
     config:
       adc_enabled: true
       sys_cfg:
-        no_mclk: true
+        no_mclk: false
       adc_cfg:
         # codec_dev 2.0 label order is LSB to MSB: ADC microphone, DAC reference.
         label: [FC, RE]

@@ -39,6 +39,8 @@ Generated Output Files
      - Generated board-level metadata, such as board name, chip, version, description, and manufacturer.
    * - ``gen_board_device_custom.h``
      - Configuration struct definitions for ``type: custom`` devices, used by application-side ``init`` and ``deinit``.
+   * - ``gen_board_device_defines.h``
+     - Optional C/C++ macros for device presence and selected device parameters.
    * - ``board_manager.defaults``
      - ``sdkconfig`` default entries for the current board, along with the corresponding device and peripheral capability symbols.
    * - ``Kconfig.projbuild``
@@ -48,7 +50,11 @@ Generated Output Files
    * - ``gen_board_metadata.yaml``
      - A unified board-level summary for tooling and debugging; useful for viewing the devices, peripherals, component dependencies, and occupied I/O of the current board.
 
-BMGR does not organize compilation by manually selecting devices or peripherals one by one in ``menuconfig``; instead, it first generates ``board_manager.defaults`` from the board-level YAML, and the board capability macros contained therein take effect during the subsequent build. When running ``idf.py``, BMGR injects these settings into ``sdkconfig`` to drive BMGR's conditional compilation.
+Use ``idf.py bmgr -b <board> --gen-defines`` to generate the macro header. The option is off by default, and regenerating without it removes the previous header. With ``board_revisions``, BMGR emits presence macros only for devices present in the base board and every revision. It emits parameter macros only when the type and value are identical across those configurations.
+
+The macros are snapshots of the resolved YAML at generation time. They remain fixed after calls to ``esp_board_device_override_config()``, runtime table edits, and additions of runtime nodes.
+
+BMGR generates ``board_manager.defaults`` from the board-level YAML. When ``idf.py`` creates ``sdkconfig``, ESP-IDF reads these defaults to configure which board devices and peripherals to compile.
 
 During debugging, it is recommended to triage by symptom:
 
@@ -77,18 +83,17 @@ Build Integration: SDKCONFIG_DEFAULTS Precedence
 
 During the build, ESP-IDF reads a set of ``SDKCONFIG_DEFAULTS``. The files are declared by the ``SDKCONFIG_DEFAULTS`` environment variable or CMake variable, and separated by ``;``.
 
-When the project ``sdkconfig`` does not exist, BMGR uses an ``idf.py`` global callback to assemble ``SDKCONFIG_DEFAULTS`` in the following order. Per the ESP-IDF rule, later entries take precedence:
+When the project has no ``sdkconfig``, BMGR assembles the defaults for ``idf.py build``, ``idf.py menuconfig``, and ``idf.py reconfigure``. Later entries take precedence.
 
 1. Project ``sdkconfig.defaults`` (lowest)
 2. ``components/gen_bmgr_codes/board_manager.defaults`` (board-level, including amend)
 3. Environment ``SDKCONFIG_DEFAULTS``
-4. ``-D SDKCONFIG_DEFAULTS`` (highest)
+4. Project-root ``board_manager.defaults.<board_name>`` (if present)
+5. Explicit ``-D SDKCONFIG_DEFAULTS`` (highest)
 
-Therefore, **board-level defaults always take precedence over the project's** ``sdkconfig.defaults``. Project defaults can no longer override ordinary board defaults. For board-specific overrides, use amend (auto-amend or ``-a/--amend``).
+Use the exact name of the selected board as the suffix, including when selecting the board by index or path. For example, place ``board_manager.defaults.esp32_s3_korvo_2_3`` in the project root to set application defaults for ``esp32_s3_korvo_2_3``. If the same file is listed in ``-D SDKCONFIG_DEFAULTS``, BMGR includes it once at its position in the explicit list.
 
-.. warning::
-
-   Use amend for board-level hardware/variant overrides; do not rely on the project ``sdkconfig.defaults`` to override the board. When the project ``sdkconfig.defaults`` sets a symbol also managed by the board, the board value wins, and BMGR prints a **non-blocking warning** when preparing ``SDKCONFIG_DEFAULTS`` (pointing to the board's precedence and recommending amend for board-level overrides). The previous behavior that raised a FatalError when project defaults touched BMGR-managed symbols has been removed. The project ``sdkconfig.defaults`` is best for cross-board policy not set by the board; for CI or temporary overrides use the environment variable or ``-D SDKCONFIG_DEFAULTS=``. Board-specific sdkconfig entries (PSRAM, Flash, partition tables, application-level switches, etc.) should be placed in ``sdkconfig.defaults.board`` under the board directory; BMGR will merge them uniformly.
+With an existing ``sdkconfig``, the BMGR build check warns about inconsistent settings without editing the file. Selecting the same board again with ``idf.py bmgr -b <board>`` updates the board selection and capability settings in ``sdkconfig`` using the precedence above. If you omit ``-D SDKCONFIG_DEFAULTS``, BMGR reuses the explicit defaults cached in the selected build directory. Other settings are preserved.
 
 When switching boards, ``idf.py bmgr -b <other_board>`` regenerates ``board_manager.defaults`` and ``Kconfig.projbuild``, and backs up and cleans up the capability macros written by the previous board from the old ``sdkconfig``.
 

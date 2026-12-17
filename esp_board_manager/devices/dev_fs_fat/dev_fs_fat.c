@@ -73,7 +73,8 @@ int dev_fs_fat_deinit(void *device_handle)
             ESP_LOGI(TAG, "Sub device '%s' deinitialized successfully", cfg->sub_type);
         }
     } else {
-        ESP_LOGW(TAG, "No custom deinit function found for sub type '%s'", cfg->sub_type);
+        ESP_LOGE(TAG, "No custom deinit function found for sub type '%s'", cfg->sub_type);
+        return -1;
     }
     return ret;
 }

@@ -8,7 +8,7 @@ GPIO Expander (``gpio_expander``)
 Overview
 --------
 
-The ``gpio_expander`` device describes an I2C-connected IO expander chip. After initialization it returns an ``esp_io_expander_handle_t`` handle. Board code or other devices can retrieve this handle via :cpp:func:`esp_board_manager_get_device_handle` and then set the direction, level, or pull capability of the expanded IOs.
+The ``gpio_expander`` device configures an I2C-connected IO expander. Board code and other devices can use the device handle's ``expander_handle`` member to access the driver APIs for pin direction, level, and pull settings.
 
 This type is suitable for boards where the native GPIO count is insufficient, or where LCD initialization signals, buttons, or power control pins are connected to an IO expander chip.
 
@@ -54,7 +54,7 @@ See complete fields: :ref:`gpio-expander-i2c-full`.
           - i2c_name: i2c_master
             i2c_addr: [0x70, 0x7A]        # [TO_BE_CONFIRMED]
 
-During initialization, ``gpio_expander`` references the ``i2c`` peripheral handle and probes the addresses in the ``i2c_addr`` list for a responding device. After the driver is created successfully, the device sets the output pins, input pins, default output levels, optional output modes, and optional pull configurations according to the config. After initialization, BMGR records the detected valid I2C address for use by other logic on the same I2C bus.
+During initialization, ``gpio_expander`` shifts each 8-bit write address in ``i2c_addr`` right by one bit before probing the I2C bus. It passes the first responding 7-bit address to the chip factory. After the factory creates the driver, BMGR applies the pin directions, initial output levels, and any configured output modes and pull settings. BMGR publishes the matching 8-bit address for other devices on the same I2C bus.
 
 GPIO API Mapping
 ----------------
@@ -79,41 +79,45 @@ All Fields
 I2C IO Expansion All Fields
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
+The PI4IOE5V6408 example includes output modes and pull settings.
+
 .. code-block:: yaml
 
-    # Example board_devices.yaml configuration for IO expander device
-    # This shows how to integrate the IO expander device into a board configuration
+    # Example board_devices.yaml configuration for an IO expander
+    # Set the I2C address and pin assignments to match the board wiring.
 
-    # Example IO expander device configuration
-    - name: gpio_expander                 # The name of the device, must be unique
-      chip: tca9554                       # [TO_BE_CONFIRMED] The chip of the IO expander
-      type: gpio_expander                 # The type of the device, must be unique
+    - name: gpio_expander                    # The name of the device, must be unique
+      chip: pi3ioe                           # [TO_BE_CONFIRMED] PI4IOE5V6408 in this example
+      type: gpio_expander                    # The type of the device
       dependencies:
-        espressif/esp_io_expander_generic: "*"  # [TO_BE_CONFIRMED] Component dependency for the IO expander
+        espressif/esp_io_expander_pi4ioe5v6408: "*"  # [TO_BE_CONFIRMED] Match the chip and factory
       config:
-        max_pins: 8                       # Maximum number of IO pins supported
+        max_pins: 8                          # Pin count (1 to 32, default 8). Must not exceed the driver's io_count.
+                                             # Must match the driver's io_count when mapping is enabled.
         gpio_mapping:
-          enabled: false                 # Optional; requires IO_EXPANDER_ENABLE_GPIO_API_WRAPPER=y
-          start_io_num: 64                # Optional; omit to use GPIO_NUM_MAX; ranges must not overlap
-        output_io_mask: [1, 2, 3]         # List of pins configured as output, maximum number is 32
-        output_io_level_mask : [1, 1, 0]  # List of output levels for output pins (eg. set io 1,2 to high level, 3 to low level)
-        output_io_mode_mask: [0, 1, 1]    # Optional configuration, need to determine if the IO expansion chip is supported
-                                          # List of output modes for output pins (0: push-pull, 1: open-drain),
-        io_pullup_list: [1, 2]            # Optional configuration, need to determine if the IO expansion chip is supported
-                                          # List of pins configured with pull-up resistors
-        io_pulldown_list: [3, 4]          # Optional configuration, need to determine if the IO expansion chip is supported
-                                          # List of pins configured with pull-down resistors
-        input_io_mask: NULL               # List of pins configured as input (NULL if unused), maximum number is 32
+          enabled: false                     # Optional, default false. Enabling requires IO_EXPANDER_ENABLE_GPIO_API_WRAPPER=y.
+          start_io_num: 64                   # Optional, defaults to GPIO_NUM_MAX. Must be >= GPIO_NUM_MAX.
+                                             # Maps the handle's io_count pins consecutively. Ranges must not overlap.
+                                             # gpio_config uses a 64-bit mask. Use single-pin APIs for GPIO >= 64.
+        # Each pin list uses distinct integer pin numbers from 0 to max_pins - 1.
+        output_io_mask: [1, 2, 3]            # Output pins.
+        output_io_level_mask: [1, 1, 0]      # One level per output pin in the same order (0 = low, 1 = high).
+        output_io_mode_mask: [0, 0, 0]       # Optional. When set, one mode per output pin in the same order.
+                                             # 0 = push-pull, 1 = open-drain. Omit to keep the driver's mode.
+        io_pullup_list: [4]                  # Optional. Pins with pull-up enabled.
+        io_pulldown_list: [5]                # Optional. Pins with pull-down enabled, disjoint from io_pullup_list.
+        input_io_mask: [4, 5]                # Optional. Input pins, disjoint from output_io_mask. Use [] or NULL if unused.
       peripherals:
-        - i2c_name: i2c_master             # I2C peripheral used by the IO expander
-          i2c_addr: [0x70, 0x7A]          # [TO_BE_CONFIRMED] I2C address of the IO expander
+        - i2c_name: i2c_master               # I2C master peripheral used by the IO expander.
+          i2c_addr: [0x86]                   # [TO_BE_CONFIRMED] One or two 8-bit I2C write addresses.
+                                             # Each address must be even and in the range 0x02 to 0xFE.
 
 .. _gpio-expander-deps:
 
 Component Dependencies
 ----------------------
 
-``gpio_expander`` requires the IO expander chip driver component to be declared in ``dependencies``. The template uses ``espressif/esp_io_expander_generic`` as a placeholder; board configurations should replace it with the component matching the ``chip`` and ``io_expander_factory_entry_t``.
+Declare the driver component that matches ``chip`` and ``io_expander_factory_entry_t`` in ``dependencies``. The minimal TCA9554 example uses ``espressif/esp_io_expander_tca9554``. The full PI4IOE5V6408 example uses ``espressif/esp_io_expander_pi4ioe5v6408``.
 
 .. _gpio-expander-peripherals:
 
@@ -149,7 +153,7 @@ Board Reference
 - ``esp_boards/esp32_s3_korvo_2_3/board_peripherals.yaml``: I2C peripheral configuration.
 - ``esp_boards/esp32_s3_korvo_2_3/setup_device.c``: IO expander factory function.
 - ``esp_boards/esp32_s3_lcd_ev_board/board_devices.yaml``: ``gpio_expander`` and ``rgb_3wire_spi`` LCD on the same board.
-- ``m5stack_boards/m5stack_tab5/board_devices.yaml``: two ``gpio_expander`` device configurations.
+- ``m5stack_boards/m5stack_tab5/board_devices.yaml`` and ``m5stack_boards/m5stack_tab5/setup_device.c``: PI4IOE5V6408 device configurations and factory implementation.
 - ``m5stack_boards/m5stack_cores3/board_devices.yaml``: ``gpio_expander`` configuration.
 
 .. _gpio-expander-notes:
@@ -157,8 +161,7 @@ Board Reference
 Notes
 -----
 
-- The template uses an address list for ``i2c_addr``; initialization probes each address in the list and selects the responding one.
-- ``output_io_mask``, ``output_io_level_mask``, ``output_io_mode_mask``, ``io_pullup_list``, and ``io_pulldown_list`` must match the specific chip's capabilities; unsupported capabilities must not be written into the board configuration.
+- Set ``output_io_mode_mask``, ``io_pullup_list``, and ``io_pulldown_list`` only if the chip driver supports the corresponding settings.
 - Expanded IOs referenced by other devices must be available before those devices are initialized.
 - After modifying the IO expander device or I2C peripheral configuration, re-run ``idf.py bmgr -b <board>``.
 
@@ -202,6 +205,31 @@ Debugging Tips
 API Reference
 -------------
 
-Use :cpp:func:`esp_board_manager_get_device_handle` to obtain the device handle. The return type is ``esp_io_expander_handle_t``, defined by the ``espressif/esp_io_expander`` component. This handle can be passed directly to the IO expander component APIs (read/write IO levels, configure direction, etc.).
+Use :cpp:func:`esp_board_manager_get_device_handle` with a ``void *`` output variable to obtain a pointer to ``dev_gpio_expander_handles_t``. Pass its ``expander_handle`` member of type ``esp_io_expander_handle_t`` to the IO expander driver APIs.
 
-The device configuration struct ``dev_io_expander_config_t`` and initialization functions are located in ``esp_board_manager/devices/dev_gpio_expander/dev_gpio_expander.h``.
+Applications borrow both handles from BMGR. Finish using them before starting deinitialization. If cleanup fails, discard both handles and restart before using the expander again.
+
+After initializing the device named ``gpio_expander``, call ``print_gpio_expander_state()`` to read and log the pin state.
+
+.. code-block:: c
+
+    #include "dev_gpio_expander.h"
+    #include "esp_board_manager.h"
+    #include "esp_io_expander.h"
+
+    esp_err_t print_gpio_expander_state(void)
+    {
+        void *raw = NULL;
+        esp_err_t ret = esp_board_manager_get_device_handle("gpio_expander", &raw);
+        if (ret != ESP_OK) {
+            return ret;
+        }
+
+        const dev_gpio_expander_handles_t *handles = raw;
+        if (handles == NULL || handles->expander_handle == NULL) {
+            return ESP_ERR_INVALID_STATE;
+        }
+        return esp_io_expander_print_state(handles->expander_handle);
+    }
+
+The handle structure ``dev_gpio_expander_handles_t``, configuration structure ``dev_io_expander_config_t``, and device initialization functions are declared in ``esp_board_manager/devices/dev_gpio_expander/dev_gpio_expander.h``.

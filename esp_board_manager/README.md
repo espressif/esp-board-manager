@@ -2,9 +2,10 @@
 
 [中文版](README_CN.md)
 
-Online documentation: [Espressif Board Manager Guide](https://docs.espressif.com/projects/esp-board-manager/en/latest/index.html)
-
-Board Manager web configurator：[https://board-manager.espressif.com](https://board-manager.espressif.com)
+- Official Website: [https://board-manager.espressif.com/en](https://board-manager.espressif.com/en)
+- Board Manager Community: [https://board-manager.espressif.com/en/community](https://board-manager.espressif.com/en/community)
+- Online Configurator: [https://board-manager.espressif.com/en/configurator](https://board-manager.espressif.com/en/configurator)
+- Online Documentation: [Espressif Board Manager Guide](https://docs.espressif.com/projects/esp-board-manager/en/latest/index.html)
 
 This is a board management component developed by Espressif that focuses on the initialization of development board devices. It uses YAML files to describe the configuration of the main controller and external functional devices, automatically generates configuration code, and simplifies the process of adding new boards. It provides a unified device management interface, which not only improves the reusability of device initialization code but also simplifies the adaptation of applications to various development boards.
 
@@ -51,6 +52,7 @@ esp_board_manager/
 │   ├── CMakeLists.txt
 │   ├── idf_component.yml
 │   ├── gen_board_device_custom.h    # Optional, only when custom device structs are generated
+│   ├── gen_board_device_defines.h   # Optional compile-time device macros (--gen-defines)
 │   └── Kconfig.projbuild            # Generated for the currently selected board
 ```
 
@@ -84,32 +86,27 @@ Tool link: [`esp-bmgr-assist`](https://pypi.org/project/esp-bmgr-assist/)
 
 #### 1.1 Automatically Download ESP Board Manager Component from Component Registry
 
-- Directly use `idf.py add-dependency esp_board_manager` to add **esp_board_manager** as a dependency component.
-
-- Or manually add the following content to your `idf_component.yml`:
+Run `idf.py add-dependency espressif/esp_board_manager` from the root of your ESP-IDF project. Alternatively, edit `main/idf_component.yml` as shown below. If the file already has a `dependencies` section, add the component under it.
 
 ```yaml
-espressif/esp_board_manager:
-  version: "*"
-  require: public
+dependencies:
+  espressif/esp_board_manager:
+    version: "*"
+    require: public
 ```
 
-Run `idf.py set-target` or `idf.py menuconfig` to automatically download the **esp_board_manager** component to `YOUR_PROJECT_ROOT_PATH/managed_components/espressif__esp_board_manager`.
-
-If `esp-bmgr-assist` is installed, you can use Board Manager directly after the component is downloaded. You do not need to set `IDF_EXTRA_ACTIONS_PATH` manually, and using Board Manager commands directly can also trigger the component download automatically.
+With `esp-bmgr-assist` installed, the first `idf.py bmgr` command can download the component into `managed_components/espressif__esp_board_manager/` in your project.
 
 #### 1.2 Use Local ESP Board Manager Component
 
-Add the following content to your `idf_component.yml`:
+To use a local checkout, use the following entry in `main/idf_component.yml` instead. Set `override_path` to the local `esp_board_manager` component directory. `esp-bmgr-assist` loads the `bmgr` command from that directory.
 
 ```yaml
-espressif/esp_board_manager:
-  override_path: /PATH/TO/YOUR_PATH/esp_board_manager
-  version: "*"
-  require: public
+dependencies:
+  espressif/esp_board_manager:
+    override_path: /path/to/esp_board_manager
+    require: public
 ```
-
-If `esp-bmgr-assist` is installed, it will automatically discover this local component path and load the `bmgr` command.
 
 ### 2. Scan Boards and Select Board
 
@@ -135,31 +132,15 @@ By default, ESP Board Manager scans boards from:
 
 Auto-amend also searches the default scan paths (including project `components/`, managed board components, and `-c` paths) for a directory named after the selected board that contains `board_amend.yaml`. Therefore, placing an overlay at `components/board_overlays/<board_name>/` lets `idf.py bmgr -b <board_name>` apply it automatically without `-c`. Use `-c <overlay_root>` when the overlay root is outside those scan paths. The directory must contain `board_amend.yaml` and must not also be a complete board directory.
 
-Then select your target board by name or index:
+Select one board from the project root. The command below selects ESP-VoCat 1.2. For ESP32-S3-DevKitC-1, use `idf.py bmgr -b esp32_s3_devkitc_1` instead. You can also replace the board name with its index from the current `idf.py bmgr -l` output.
 
 ```bash
-idf.py bmgr -b YOUR_TARGET_BOARD
+idf.py bmgr -b esp_vocat_1_2
 ```
 
-For example:
+Check `Resolved board` in the log. BMGR writes the generated configuration to `components/gen_bmgr_codes/` in your project. The log lists the Board Manager component directory separately. For a Registry installation, this directory is typically `managed_components/espressif__esp_board_manager/`.
 
-```bash
-idf.py bmgr -b esp_vocat_1_2  # Board name
-idf.py bmgr -b 3              # Board index
-```
-
-If you need to switch to another board, you can execute the following commands:
-
-> **Note:** For users who downloaded the component from the repository, please first ensure that the component has not been deleted. If the `YOUR_PROJECT_ROOT_PATH/managed_components/espressif__esp_board_manager` directory no longer exists, please first execute `idf.py set-target` or `idf.py menuconfig` to re-download the component.
-
-```bash
-idf.py bmgr -x  # Clear current board configuration
-idf.py bmgr -b OTHER_BOARD
-```
-
-> **Note:** For more usage, see [Command Line Options](#command-line-options). Equivalent legacy commands use `idf.py gen-bmgr-config` instead of `idf.py bmgr`
-
-At this point, the board configuration files will be automatically generated to the path `YOUR_PROJECT_ROOT_PATH/components/gen_bmgr_codes`. After this step, the files required for initializing the development board have been generated, and you can proceed to test in your application.
+To switch boards, run `idf.py bmgr -b <board>` with the new board name. See [Command Line Options](#command-line-options) for more options.
 
 > **Note:** Ensure `components/gen_bmgr_codes` is up to date (run `idf.py bmgr -b <board>` or `idf.py gen-bmgr-config -b <board>`) before building; CMake or compile may fail otherwise. If you already have `sdkconfig` and it disagrees with `board_manager.defaults`, the extension prints **warnings** only—you can skip them with `ESP_BOARD_MANAGER_SKIP_SDKCONFIG_CHECK=1`.
 
@@ -220,54 +201,55 @@ Metadata rules:
 
 ### 3. Use in Your Application
 
-```c
-#include <stdio.h>
-#include "esp_log.h"
-#include "esp_err.h"
-#include "esp_board_manager_includes.h"
+Replace the contents of the C source file that defines `app_main` in your project (for example, `main/main.c`) with the code below. The same code prints board information on both boards.
 
-static const char *TAG = "MAIN";
+- **ESP-VoCat 1.2** reads the `display_lcd` configuration and prints `LCD resolution: 360 x 360`. Reading the configuration does not initialize the display or draw an image.
+- **ESP32-S3-DevKitC-1 v1.1** initializes `led_strip`, lights the onboard RGB LED green, and releases the driver. The default board configuration uses GPIO38. On v1.0, the LED is wired to GPIO48.
+
+```c
+#include <stddef.h>
+#include "sdkconfig.h"
+#include "esp_err.h"
+#include "esp_log.h"
+#include "esp_board_manager_includes.h"
 
 void app_main(void)
 {
-    // Initialize board manager, which will automatically initialize all peripherals and devices
-    ESP_LOGI(TAG, "Initializing board manager...");
-    int ret = esp_board_manager_init();
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to initialize board manager");
-        return;
+    ESP_ERROR_CHECK(esp_board_manager_print_board_info());
+
+#ifdef CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUPPORT
+    if (esp_board_manager_check_name("display_lcd")) {
+        void *config = NULL;
+        ESP_ERROR_CHECK(esp_board_manager_get_device_config("display_lcd", &config));
+        const dev_display_lcd_config_t *lcd = config;
+        ESP_LOGI("main", "LCD resolution: %d x %d", lcd->lcd_width, lcd->lcd_height);
     }
-    // Get device handle, according to the device naming in the selected board's board_devices.yaml
-    dev_display_lcd_handles_t *lcd_handle;
-    ret = esp_board_manager_get_device_handle("display_lcd", &lcd_handle);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to get LCD device");
-        return;
+#endif
+
+#ifdef CONFIG_ESP_BOARD_DEV_LED_STRIP_SUPPORT
+    if (esp_board_manager_check_name("led_strip")) {
+        ESP_ERROR_CHECK(esp_board_manager_init_device_by_name("led_strip"));
+        void *handle = NULL;
+        ESP_ERROR_CHECK(esp_board_manager_get_device_handle("led_strip", &handle));
+        const dev_led_strip_handles_t *led = handle;
+        ESP_ERROR_CHECK(led_strip_set_pixel(led->strip_handle, 0, 0, 16, 0));
+        ESP_ERROR_CHECK(led_strip_refresh(led->strip_handle));
+        ESP_ERROR_CHECK(esp_board_manager_deinit_device_by_name("led_strip"));
     }
-    // For optional devices, check existence first to avoid noisy get_handle error logs
-    if (esp_board_manager_check_name("lcd_touch")) {
-        void *touch_handle = NULL;
-        ret = esp_board_manager_get_device_handle("lcd_touch", &touch_handle);
-        if (ret != ESP_OK) {
-            ESP_LOGW(TAG, "Touch device exists but handle is unavailable");
-        }
-    }
-    // Get device configuration, according to the device naming in the selected board's board_devices.yaml
-    dev_audio_codec_config_t *device_config;
-    ret = esp_board_manager_get_device_config("audio_dac", &device_config);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to get device config");
-        return;
-    }
-    // Print board information
-    esp_board_manager_print_board_info();
-    // Print board manager status
-    esp_board_manager_print();
-    // Use handles...
+#endif
 }
 ```
 
-> **Note:** Simple examples using `esp_board_manager` to initialize devices and obtain handles for use are provided in the [`examples`](examples) path for reference.
+The `#ifdef` guards compile only the enabled device types. At runtime, `esp_board_manager_check_name()` checks for the name on the selected board. Both getters take a `void **` output argument. Pass the address of a `void *` variable, then assign the result to a typed pointer.
+
+Build and flash from the project root. Replace `PORT` with your board's serial port.
+
+```bash
+idf.py build
+idf.py -p PORT flash monitor
+```
+
+To draw on the display or play audio, see the [LVGL display example](https://components.espressif.com/components/espressif/esp_board_manager/examples/display_lvgl?language=en) and the [embedded music example](https://components.espressif.com/components/espressif/esp_board_manager/examples/play_embed_music?language=en).
 
 ## Supported Components
 
@@ -299,6 +281,10 @@ For boards that are not officially sold by Espressif, standalone board-pack comp
 - `guition/guition_boards`
   - GitHub: [Guition-JC/Guition](https://github.com/Guition-JC/Guition)
   - ESP Component Registry: [guition/guition_boards](https://components.espressif.com/components/guition/guition_boards)
+
+- `lilygo/lilygo_boards`
+  - GitHub: [Xinyuan-LilyGO/LilyGoLib/tree/master/lilygo_boards](https://github.com/Xinyuan-LilyGO/LilyGoLib/tree/master/lilygo_boards)
+  - ESP Component Registry: [lilygo/lilygo_boards](https://components.espressif.com/components/lilygo/lilygo_boards)
 
 ### Supported Device Types
 
@@ -360,6 +346,7 @@ For boards that are not officially sold by Espressif, standalone board-pack comp
 --peripherals-only               # Generate peripheral outputs only; skip device generation
 --devices-only                   # Generate device outputs only; peripherals are still loaded for reference
 --kconfig-only                   # Generate Kconfig files only; skip board code generation and sdkconfig cleanup
+--gen-defines                    # Generate gen_board_device_defines.h (off by default)
 ```
 
 **SDKconfig Behavior:**
@@ -480,7 +467,7 @@ ESP Board Manager uses `gen_bmgr_config_codes.py` for code generation, which han
 
 `esp_board_manager` supports modular customization of your own development board. For specific usage methods, please refer to: [Creating a Board Guide](https://docs.espressif.com/projects/esp-board-manager/en/latest/create-board/index.html)
 
-`esp_board_manager` provides the online configuration tool [ESP Board Manager](https://board-manager.espressif.com/), which allows you to create board configurations and export board configuration files directly in your browser. For details, see [Create a Board Using the Web Tool](https://docs.espressif.com/projects/esp-board-manager/en/latest/create-board/web-create.html).
+`esp_board_manager` provides the online configuration tool [ESP Board Manager Online Configurator](https://board-manager.espressif.com/en/configurator), which allows you to create board configurations and export board configuration files directly in your browser. For details, see [Create a Board Using the Web Tool](https://docs.espressif.com/projects/esp-board-manager/en/latest/create-board/web-create.html).
 
 ## Configuration Extensions and Runtime Overrides
 
@@ -618,7 +605,18 @@ export ESP_BOARD_MANAGER_SKIP_SOC_CAPABILITY_CHECK=1
 
 1. Backs up `sdkconfig` to `components/gen_bmgr_codes/sdkconfig.bmgr_board.old` and removes the original to prevent residual configurations from the old board (e.g., different chip's CONFIG_IDF_TARGET, different board's device settings) from affecting the new board
 2. Generates `board_manager.defaults` file with board-specific configurations from `boards/<board_name>/sdkconfig.defaults.board`
-3. The configurations are automatically applied via `SDKCONFIG_DEFAULTS` during build/menuconfig/reconfigure (only when the project has no `sdkconfig` yet). The defaults are assembled in this order, where later entries win: project `sdkconfig.defaults` (lowest) → `board_manager.defaults` (board-level, including amend) → env `SDKCONFIG_DEFAULTS` → `-D SDKCONFIG_DEFAULTS` (highest). This means board-level defaults always take precedence over the project's `sdkconfig.defaults`; for board-specific sdkconfig overrides use amend (auto-amend or `-a/--amend`) rather than the project defaults. If the project `sdkconfig.defaults` sets a symbol also managed by the board, the board value wins and a non-blocking warning is printed. Use env or `-D SDKCONFIG_DEFAULTS=` for CI or temporary overrides.
+
+When the project has no `sdkconfig`, BMGR assembles defaults for `idf.py build`, `idf.py menuconfig`, and `idf.py reconfigure` in order of increasing priority.
+
+1. Project `sdkconfig.defaults`
+2. Generated `board_manager.defaults` (including amend)
+3. Environment `SDKCONFIG_DEFAULTS`
+4. Project-root `board_manager.defaults.<board_name>`, if present
+5. Explicit `-D SDKCONFIG_DEFAULTS`
+
+Use the exact name of the selected board as the suffix. If the project-root board-specific file is also in `-D SDKCONFIG_DEFAULTS`, it is included once at its position in that list.
+
+With an existing `sdkconfig`, the BMGR build check warns about inconsistent settings without editing the file. Selecting the same board again with `idf.py bmgr -b <board>` updates the board selection and capability settings in `sdkconfig` using the precedence above. If you omit `-D SDKCONFIG_DEFAULTS`, BMGR reuses the explicit defaults cached in the selected build directory. Other settings are preserved.
 
 Always use `idf.py bmgr -b` or `idf.py gen-bmgr-config -b` (or `python gen_bmgr_config_codes.py`) for board switching. Using `idf.py menuconfig` may cause dependency errors.
 

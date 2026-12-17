@@ -305,6 +305,34 @@ def test_project_components_override_managed_components_for_same_named_boards(tm
     assert len(matches) == 2
 
 
+def test_cli_selects_main_override_with_cached_board_pack(tmp_path, script_path):
+    project = tmp_path / 'project'
+    main = project / 'main'
+    main.mkdir(parents=True)
+    (main / 'idf_component.yml').write_text(
+        'dependencies:\n  espressif/esp_boards:\n    override_path: ../../esp_boards\n',
+        encoding='utf-8',
+    )
+    managed = project / 'managed_components' / 'espressif__esp_boards'
+    local = tmp_path / 'esp_boards' / 'same_board'
+    _write_minimal_board(managed / 'same_board', 'managed')
+    _write_minimal_board(managed / 'cached_only_board', 'managed')
+    _write_minimal_board(local, 'local override')
+
+    command = ['python3', str(script_path), '--project-dir', str(project)]
+    listing = subprocess.run(command + ['-l'], cwd=project, capture_output=True, text=True)
+    assert listing.returncode == 0, listing.stdout + listing.stderr
+    assert listing.stdout.count('] same_board') == 1
+    assert 'cached_only_board' not in listing.stdout
+
+    result = subprocess.run(
+        command + ['-b', 'espressif/esp_boards/same_board', '--kconfig-only'],
+        cwd=project, capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f'✅ Board path: {local.resolve()}' in result.stdout
+
+
 def test_cli_same_named_board_priority_matches_real_scan_order(tmp_path, script_path):
     project_dir = tmp_path / 'project'
     customer_root = tmp_path / 'customer_boards'

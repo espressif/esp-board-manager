@@ -1,4 +1,7 @@
 dependencies:
+  espressif/esp_board_manager:
+    version: "*"
+    override_path: ../..
   espressif/esp_boards:
     version: "*"
     override_path: ../../../esp_boards

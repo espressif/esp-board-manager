@@ -36,6 +36,11 @@ BMGR_PLACEHOLDER_OPTIONS: Any = [
     {'names': ['--kconfig-only'], 'help': 'Only generate Kconfig menu', 'is_flag': True},
     {'names': ['-w', '--writable'], 'help': 'Generate writable descriptor tables for C-defined runtime nodes', 'is_flag': True},
     {
+        'names': ['--gen-defines'],
+        'help': 'Generate gen_board_device_defines.h with compile-time device macros',
+        'is_flag': True,
+    },
+    {
         'names': ['--skip-sdkconfig-check'],
         'help': 'Skip CONFIG_IDF_TARGET and ESP_BOARD_* sdkconfig preflight warnings in idf_ext',
         'is_flag': True,

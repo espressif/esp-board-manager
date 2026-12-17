@@ -138,6 +138,7 @@ Notes
 
 - The ``ledc`` peripheral name referenced by the device must match the instance name in ``board_peripherals.yaml`` and must start with ``ledc`` or ``ledc_``.
 - ``default_percent`` is used only for setting the initial duty during initialization; changing brightness at runtime requires the application to call the LEDC driver again to set the duty and update the channel.
+- BMGR's ``ledc`` peripheral and ``ledc_ctrl`` device do not call ``ledc_fade_func_install()`` to install the global fade service. To change the duty cycle directly at runtime, use ``ledc_set_duty()`` followed by ``ledc_update_duty()``. If your application needs hardware fading or calls ``ledc_set_duty_and_update()``, call ``ledc_fade_func_install()`` once from application code and manage its lifecycle; otherwise the driver returns ``ESP_ERR_INVALID_STATE``.
 - During ``ledc_ctrl`` deinitialization, ``ledc_stop`` is called with an idle level of ``0``.
 - After modifying YAML, re-run ``idf.py bmgr -b <board>``.
 

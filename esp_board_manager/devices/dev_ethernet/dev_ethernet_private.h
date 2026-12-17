@@ -27,7 +27,7 @@ esp_err_t dev_ethernet_phy_post_init(esp_eth_handle_t eth_handle, const dev_ethe
  * @brief  Release partially initialized resources and return -1.
  *
  *         If driver uninstallation fails, return the live wrapper through
- *         device_handle so Board Manager can prevent reuse and retry cleanup.
+ *         device_handle so Board Manager can prevent reuse until restart.
  */
 int dev_ethernet_emac_rollback(dev_ethernet_handles_t *handles, esp_eth_mac_t *mac,
                                esp_eth_phy_t *phy, void **device_handle);

@@ -119,30 +119,37 @@ int dev_display_lcd_sub_dsi_deinit_with_config(void *device_handle, const dev_di
         ESP_LOGE(TAG, "Failed to get LCD config");
     }
 
+    esp_err_t ret = cfg ? ESP_OK : ESP_FAIL;
+    esp_err_t err;
     if (lcd_handles->panel_handle) {
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
         if (cfg && cfg->sub_cfg.dsi.use_dma2d) {
-            esp_err_t ret = esp_lcd_dpi_panel_disable_dma2d(lcd_handles->panel_handle);
-            if (ret != ESP_OK) {
-                ESP_LOGW(TAG, "Failed to disable DMA2D: %s", esp_err_to_name(ret));
+            err = esp_lcd_dpi_panel_disable_dma2d(lcd_handles->panel_handle);
+            if (err != ESP_OK) {
+                ESP_LOGW(TAG, "Failed to disable DMA2D: %s", esp_err_to_name(err));
+                ret = ret != ESP_OK ? ret : err;
             }
         }
 #endif  /* ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0) */
-        esp_lcd_panel_del(lcd_handles->panel_handle);
+        err = esp_lcd_panel_del(lcd_handles->panel_handle);
+        ret = ret != ESP_OK ? ret : err;
         lcd_handles->panel_handle = NULL;
     }
 
     if (lcd_handles->io_handle) {
-        esp_lcd_panel_io_del(lcd_handles->io_handle);
+        err = esp_lcd_panel_io_del(lcd_handles->io_handle);
+        ret = ret != ESP_OK ? ret : err;
         lcd_handles->io_handle = NULL;
     }
 
     if (cfg) {
-        esp_board_periph_unref_handle(cfg->sub_cfg.dsi.dsi_name);
-        esp_board_periph_unref_handle(cfg->sub_cfg.dsi.ldo_name);
+        err = esp_board_periph_unref_handle(cfg->sub_cfg.dsi.dsi_name);
+        ret = ret != ESP_OK ? ret : err;
+        err = esp_board_periph_unref_handle(cfg->sub_cfg.dsi.ldo_name);
+        ret = ret != ESP_OK ? ret : err;
     }
     free(device_handle);
-    return cfg ? 0 : -1;
+    return ret;
 }
 
 int dev_display_lcd_sub_dsi_deinit(void *device_handle)

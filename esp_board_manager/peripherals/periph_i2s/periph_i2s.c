@@ -5,10 +5,11 @@
  * See LICENSE file for details.
  */
 
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include "driver/i2s_common.h"
 #include "esp_log.h"
-#include "esp_board_manager_err.h"
-#include "periph_i2s.h"
-
 #if defined(__has_include)
 #if __has_include("hal/i2s_periph.h")
 #include "hal/i2s_periph.h"
@@ -20,55 +21,93 @@
 #else
 #include "soc/i2s_periph.h"
 #endif  /* defined(__has_include) */
+#include "esp_board_manager_err.h"
+#include "periph_i2s.h"
 
-static const char *TAG = "PERIPH_I2S";
+#if (ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)) ||                                                    \
+    (ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 5, 3) && ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 6, 0)) ||  \
+    (ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 4, 4) && ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 5, 0))
+#define PERIPH_I2S_HAS_CHAN_INFO_IS_ENABLED  1
+#else
+#define PERIPH_I2S_HAS_CHAN_INFO_IS_ENABLED  0
+#endif  /* (ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)) ||                                                    \ */
 
 typedef struct {
     i2s_chan_handle_t  chan_in;        /*!< I2S input channel handle */
     i2s_chan_handle_t  chan_out;       /*!< I2S output channel handle */
-    uint8_t            in_en     : 1;  /*!< Input channel hardware enable flag */
-    uint8_t            out_en    : 1;  /*!< Output channel hardware enable flag */
+    bool               in_en;          /*!< RX enabled */
+    bool               out_en;         /*!< TX enabled */
     uint8_t            in_owned  : 1;  /*!< RX handle returned to a consumer */
     uint8_t            out_owned : 1;  /*!< TX handle returned to a consumer */
+    uint8_t            failed    : 1;  /*!< Failed cleanup blocks both directions on this port until restart */
 } periph_i2s_chan_t;
 
+static const char *TAG = "PERIPH_I2S";
 static periph_i2s_chan_t i2s_chan_handles[SOC_I2S_NUM] = {0};
 
-static void periph_i2s_release_channel(i2s_chan_handle_t *handle, bool enabled, const char *label)
+static esp_err_t periph_i2s_disable_channel(i2s_chan_handle_t handle, bool *enabled, const char *label)
 {
-    if (handle == NULL || *handle == NULL) {
-        return;
+    esp_err_t ret;
+#if PERIPH_I2S_HAS_CHAN_INFO_IS_ENABLED
+    i2s_chan_info_t chan_info;
+    ret = i2s_channel_get_info(handle, &chan_info);
+    if (ret == ESP_ERR_NOT_FOUND) {
+        ESP_LOGW(TAG, "I2S %s channel is no longer registered", label);
+        return ret;
     }
-    if (enabled) {
-        i2s_channel_disable(*handle);
+    if (ret == ESP_OK) {
+        *enabled = chan_info.is_enabled;
+    } else {
+        ESP_LOGW(TAG, "Failed to get I2S %s channel info: %s", label, esp_err_to_name(ret));
     }
-    ESP_LOGW(TAG, "Caution: Releasing %s (%p).", label, *handle);
-    i2s_del_channel(*handle);
-    *handle = NULL;
+#endif  /* PERIPH_I2S_HAS_CHAN_INFO_IS_ENABLED */
+    if (!*enabled) {
+        return ESP_OK;
+    }
+    ret = i2s_channel_disable(handle);
+    if (ret == ESP_OK) {
+        *enabled = false;
+    } else {
+        ESP_LOGW(TAG, "Failed to disable I2S %s channel: %s", label, esp_err_to_name(ret));
+    }
+    return ret;
 }
 
-static void periph_i2s_reclaim_port(periph_i2s_chan_t *slot)
+static esp_err_t periph_i2s_delete_channel(i2s_chan_handle_t *handle, bool *enabled, const char *label)
 {
-    /**
-     * STD/TDM may keep TX enabled as a clock helper for RX.
-     * Only tear down a direction when no consumer still owns it,
-     * and keep TX alive while RX is still owned.
-     */
-    if (!slot->out_owned && slot->in_owned) {
-        return;
+    esp_err_t ret = i2s_del_channel(*handle);
+    if (ret == ESP_OK) {
+        *handle = NULL;
+        *enabled = false;
+    } else {
+        if (ret == ESP_ERR_INVALID_STATE) {
+            *enabled = true;
+        }
+        ESP_LOGW(TAG, "Failed to delete I2S %s channel: %s", label, esp_err_to_name(ret));
     }
+    return ret;
+}
 
-    if (slot->out_owned && !slot->in_owned) {
-        periph_i2s_release_channel(&slot->chan_in, slot->in_en, "RX");
-        slot->in_en = false;
-        return;
+static esp_err_t periph_i2s_release_channel(i2s_chan_handle_t *handle, bool *enabled, const char *label)
+{
+    if (*handle == NULL) {
+        return ESP_OK;
     }
+    if (periph_i2s_disable_channel(*handle, enabled, label) == ESP_ERR_NOT_FOUND) {
+        *handle = NULL;
+        *enabled = false;
+        return ESP_OK;
+    }
+    return periph_i2s_delete_channel(handle, enabled, label);
+}
 
-    if (!slot->out_owned && !slot->in_owned) {
-        periph_i2s_release_channel(&slot->chan_in, slot->in_en, "RX");
-        periph_i2s_release_channel(&slot->chan_out, slot->out_en, "TX");
-        slot->in_en = false;
-        slot->out_en = false;
+static void periph_i2s_rollback_init(periph_i2s_chan_t *slot, bool keep_tx, void **periph_handle)
+{
+    if ((!slot->in_owned && periph_i2s_release_channel(&slot->chan_in, &slot->in_en, "RX") != ESP_OK) ||
+        (!keep_tx && periph_i2s_release_channel(&slot->chan_out, &slot->out_en, "TX") != ESP_OK)) {
+        /* Retain the port without publishing a channel owned by another consumer. */
+        slot->failed = true;
+        *periph_handle = slot;
     }
 }
 
@@ -128,7 +167,7 @@ esp_err_t periph_i2s_get_data_out_signal(const char *name, int line, int *sig_id
 
 int periph_i2s_init(void *cfg, int cfg_size, void **periph_handle)
 {
-    if (!cfg || !periph_handle || cfg_size < sizeof(periph_i2s_config_t)) {
+    if (!cfg || !periph_handle || cfg_size < (int)sizeof(periph_i2s_config_t)) {
         ESP_LOGE(TAG, "Invalid parameters");
         return -1;
     }
@@ -146,6 +185,12 @@ int periph_i2s_init(void *cfg, int cfg_size, void **periph_handle)
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(config->port, config->role);
     chan_cfg.auto_clear = true;
     periph_i2s_chan_t *slot = &i2s_chan_handles[config->port];
+    if (slot->failed) {
+        ESP_LOGE(TAG, "I2S[%d] cleanup previously failed; restart required", config->port);
+        return -1;
+    }
+    /* An existing RX consumer may need an unowned TX channel for its clock. */
+    bool keep_tx = slot->out_owned || (slot->in_owned && slot->out_en);
 
     if (config->mode == I2S_COMM_MODE_PDM) {
         if (config->direction == I2S_DIR_RX && slot->chan_in == NULL) {
@@ -165,6 +210,7 @@ int periph_i2s_init(void *cfg, int cfg_size, void **periph_handle)
         err = i2s_new_channel(&chan_cfg, &slot->chan_out, NULL);
     }
     if (err != ESP_OK) {
+        periph_i2s_rollback_init(slot, keep_tx, periph_handle);
         ESP_LOGE(TAG, "I2S[%d] new channel failed: %s", config->port, esp_err_to_name(err));
         return -1;
     }
@@ -301,17 +347,32 @@ int periph_i2s_init(void *cfg, int cfg_size, void **periph_handle)
     return 0;
 
 fail:
-    /* Unowned directions were created by this call (or are an RX clock helper). */
-    if (!slot->in_owned) {
-        periph_i2s_release_channel(&slot->chan_in, slot->in_en, "RX");
-        slot->in_en = false;
-    }
-    if (!slot->out_owned) {
-        periph_i2s_release_channel(&slot->chan_out, slot->out_en, "TX");
-        slot->out_en = false;
-    }
+    periph_i2s_rollback_init(slot, keep_tx, periph_handle);
     ESP_LOGE(TAG, "I2S[%d] initialize failed: %s", config->port, esp_err_to_name(err));
     return -1;
+}
+
+static esp_err_t periph_i2s_release_rx(periph_i2s_chan_t *slot)
+{
+    if (slot->out_owned || slot->chan_out == NULL) {
+        return periph_i2s_release_channel(&slot->chan_in, &slot->in_en, "RX");
+    }
+
+    /* Stop RX before releasing its clock helper. INVALID_STATE means RX is already stopped. */
+    esp_err_t stopped = periph_i2s_disable_channel(slot->chan_in, &slot->in_en, "RX");
+    if (stopped != ESP_OK && stopped != ESP_ERR_INVALID_STATE && stopped != ESP_ERR_NOT_FOUND) {
+        return stopped;
+    }
+    slot->in_en = false;
+    esp_err_t ret = periph_i2s_release_channel(&slot->chan_out, &slot->out_en, "TX");
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    if (stopped == ESP_ERR_NOT_FOUND) {
+        slot->chan_in = NULL;
+        return ESP_OK;
+    }
+    return periph_i2s_delete_channel(&slot->chan_in, &slot->in_en, "RX");
 }
 
 int periph_i2s_deinit(void *periph_handle)
@@ -329,8 +390,17 @@ int periph_i2s_deinit(void *periph_handle)
                 ESP_LOGW(TAG, "I2S[%u] TX handle is not owned", (unsigned)i);
                 return -1;
             }
+            if (slot->failed) {
+                return -1;
+            }
+            if (!slot->in_owned &&
+                (periph_i2s_release_channel(&slot->chan_in, &slot->in_en, "RX") != ESP_OK ||
+                 periph_i2s_release_channel(&slot->chan_out, &slot->out_en, "TX") != ESP_OK)) {
+                slot->failed = true;
+                return -1;
+            }
+            /* Keep the TX clock available while another consumer owns RX. */
             slot->out_owned = false;
-            periph_i2s_reclaim_port(slot);
             return 0;
         }
         if (slot->chan_in == handle) {
@@ -338,8 +408,11 @@ int periph_i2s_deinit(void *periph_handle)
                 ESP_LOGW(TAG, "I2S[%u] RX handle is not owned", (unsigned)i);
                 return -1;
             }
+            if (slot->failed || periph_i2s_release_rx(slot) != ESP_OK) {
+                slot->failed = true;
+                return -1;
+            }
             slot->in_owned = false;
-            periph_i2s_reclaim_port(slot);
             return 0;
         }
     }

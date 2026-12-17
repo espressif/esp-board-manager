@@ -1,47 +1,26 @@
 /*
- * SPDX-FileCopyrightText: 2025 Espressif Systems (Shanghai) CO., LTD
+ * SPDX-FileCopyrightText: 2025-2026 Espressif Systems (Shanghai) CO., LTD
  * SPDX-License-Identifier: LicenseRef-Espressif-Modified-MIT
  *
  * See LICENSE file for details.
  */
 
-#include <inttypes.h>
 #include "esp_check.h"
-#include "esp_io_expander.h"
 #include "esp_log.h"
 #include "dev_gpio_expander.h"
-#include "esp_board_device.h"
 #include "esp_board_manager.h"
-#include "esp_board_manager_defs.h"
+#include "esp_io_expander.h"
 #include "bmgr_test_names.h"
-
-#define GPIO_EXPANDER_TEST  IO_EXPANDER_PIN_NUM_1
+#include "test_dev_gpio_expander.h"
 
 static const char *TAG = "TEST_GPIO_EXPANDER";
 
-void test_dev_gpio_expander(void)
+esp_err_t test_dev_gpio_expander(void)
 {
-    void *dev_cfg = NULL;
-    esp_err_t ret = esp_board_manager_get_device_config(BMGR_TEST_NAME_GPIO_EXPANDER, &dev_cfg);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to get gpio_expander device config: %s", esp_err_to_name(ret));
-        return;
-    }
-
-    void *dev_handle = NULL;
-    ret = esp_board_manager_get_device_handle(BMGR_TEST_NAME_GPIO_EXPANDER, &dev_handle);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to get gpio_expander device handle: %s", esp_err_to_name(ret));
-        return;
-    }
-
-    dev_io_expander_config_t *gpio_config = (dev_io_expander_config_t *)dev_cfg;
-    esp_io_expander_handle_t *gpio_expander = (esp_io_expander_handle_t *)dev_handle;
-
-    ESP_LOGI(TAG, "GPIO Expander Device Config:");
-    ESP_LOGI(TAG, "  Name: %s", gpio_config->name);
-    esp_io_expander_print_state(*gpio_expander);
-    ESP_LOGI(TAG, " GPIO Expander Device test completed successfully!");
-
-    return;
+    void *device_handle = NULL;
+    ESP_RETURN_ON_ERROR(esp_board_manager_get_device_handle(BMGR_TEST_NAME_GPIO_EXPANDER, &device_handle),
+                        TAG, "Failed to get GPIO expander");
+    const dev_gpio_expander_handles_t *handles = device_handle;
+    ESP_RETURN_ON_FALSE(handles && handles->expander_handle, ESP_ERR_INVALID_STATE, TAG, "No active GPIO expander driver");
+    return esp_io_expander_print_state(handles->expander_handle);
 }

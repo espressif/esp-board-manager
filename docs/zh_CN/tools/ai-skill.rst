@@ -1,14 +1,91 @@
-AI Skill
-========================================
+AI 助手与 MCP
+======================================================
 
 :link_to_translation:`en:[English]`
 
-仓库在 ``esp_board_manager/tools/AI_SKILLS/`` 下提供面向 AI 编程助手的任务说明（Skill）。每个 Skill 是一份固定步骤的流程描述，便于 AI 助手按统一规则理解 Board Manager 的配置语义，并按既定流程辅助板级适配、迁移与问题排查。
+AI 助手可通过模型上下文协议（Model Context Protocol，MCP）查询 ESP Board Manager（BMGR）的配置资料，并按 Skill 提供的任务步骤协助板级适配与迁移。
 
-Skill 不是使用 Board Manager 的必需步骤，也不替代仓库内的命令、YAML 模板与参考页。建议先阅读相关文档以明确目标与验证方式，再将对应 Skill 提供给 AI 工具协助执行或复查。AI 输出涉及 IO、地址、时序等硬件相关内容时，仍需对照原理图进行人工确认。
+.. note::
 
-当前提供的 Skill
-----------------------
+   使用 AI 助手生成或修改板级配置时，须对照原理图人工核对引脚、地址、电平极性和时序等硬件参数。
+
+ESP Pilot MCP
+------------------------------------------------------
+
+ESP Pilot MCP 面向 ESP 多媒体应用开发与硬件配置，提供只读的结构化知识目录。AI 助手可直接查询 BMGR 设备与外设类型及开发板签名（开发板名称、SoC 和硬件资源），按章节获取配置文档和 YAML 模板，并按需加载工作流 Skill。
+
+阅读完整的官方文档时，请使用\ `Espressif Documentation MCP <https://mcp.espressif.com/#espressif-documentation>`_\ 。查询第三方组件和驱动时，请使用\ `ESP Component Registry MCP <https://mcp.espressif.com/#esp-component-registry>`_\ 。
+
+接入说明见\ `ESP Pilot MCP 官方接入页 <https://mcp.espressif.com/#esp-pilot-mcp>`_\ 。公开服务地址为\ ``https://mcp.esp-pilot.espressif.com/mcp``\ 。
+
+客户端配置
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Cursor
+~~~~~~
+
+将服务条目添加到项目配置文件\ ``.cursor/mcp.json``\ 的\ ``mcpServers``\ 中。
+
+.. code-block:: json
+
+   {
+     "mcpServers": {
+       "esp-pilot-mcp": {
+         "url": "https://mcp.esp-pilot.espressif.com/mcp"
+       }
+     }
+   }
+
+VS Code
+~~~~~~~
+
+将服务条目添加到 VS Code 编辑器的工作区配置文件\ ``.vscode/mcp.json``\ 的\ ``servers``\ 中。
+
+.. code-block:: json
+
+   {
+     "servers": {
+       "esp-pilot-mcp": {
+         "type": "http",
+         "url": "https://mcp.esp-pilot.espressif.com/mcp"
+       }
+     }
+   }
+
+Claude Code
+~~~~~~~~~~~
+
+.. code-block:: bash
+
+   claude mcp add --transport http "esp-pilot-mcp" "https://mcp.esp-pilot.espressif.com/mcp"
+
+Codex
+~~~~~
+
+.. code-block:: bash
+
+   codex mcp add esp-pilot-mcp --url "https://mcp.esp-pilot.espressif.com/mcp"
+
+按需 Skill
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+.. list-table::
+   :header-rows: 1
+   :widths: 35 65
+
+   * - Skill
+     - 适用场景
+   * - ``board-manager-use``
+     - 在应用工程中集成 BMGR、选择或切换开发板、生成配置、通过\ ``-a/--amend``\ 局部覆盖配置以及获取运行时句柄。
+   * - ``board-manager-create-board``
+     - 根据原理图、引脚表、已有的板级支持包（BSP）或板级初始化代码，创建或适配 BMGR 开发板配置。
+   * - ``esp-hardware-app-platform-workflow``
+     - 涵盖需求确认、硬件分析、BMGR 板级配置，以及 ESP-IDF、ESP-ADF 和 ESP-GMF 多媒体应用开发与验证。
+
+仓库内置 Skill
+------------------------------------------------------
+
+仓库在\ ``esp_board_manager/tools/AI_SKILLS/``\ 中提供本地 Skill。
 
 .. list-table::
    :header-rows: 1
@@ -18,12 +95,12 @@ Skill 不是使用 Board Manager 的必需步骤，也不替代仓库内的命�
      - 适用场景
      - 入口
    * - ``lcd-touch-i2c-migration``
-     - 将旧的 ``dev_lcd_touch_i2c`` 与 ``type: lcd_touch_i2c`` 迁移到通用 ``dev_lcd_touch``、``type: lcd_touch`` 加 ``sub_type: i2c``，涵盖 YAML 字段映射、``setup_device.c`` 中触摸工厂函数的更新以及兼容性检查。
-     - ``tools/AI_SKILLS/lcd_touch_i2c_migration/SKILL.md``
+     - 将旧的\ ``dev_lcd_touch_i2c``\ 与\ ``type: lcd_touch_i2c``\ 迁移到通用\ ``dev_lcd_touch``\ 。新配置使用\ ``type: lcd_touch``\ 和\ ``sub_type: i2c``\ 。迁移涵盖 YAML 字段映射、\ ``setup_device.c``\ 中触摸工厂函数的更新及兼容性检查。
+     - ``esp_board_manager/tools/AI_SKILLS/lcd_touch_i2c_migration/SKILL.md``
 
-迁移说明文档：:doc:`/migration/migrate-to-0.6`。
+迁移要求见\ :doc:`/migration/migrate-to-0.6`\ 。
 
-使用方式
---------------
+本地使用
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-将对应 Skill 文件作为输入提供给支持 Skill 协议的 AI 助手（例如 Claude Code、Cursor 等）。Skill 描述了任务的前置条件、判断分支、必须确认项以及不应自动改动的内容。AI 会按照 Skill 给出修改建议，最终改动仍需人工核对后再合入。
+将对应的\ ``SKILL.md``\ 提供给支持 Skill 的 AI 助手，例如 Claude Code 或 Cursor。AI 助手可按 Skill 中的前置条件、判断步骤和检查项协助修改或复查配置。合入前须人工审核修改。

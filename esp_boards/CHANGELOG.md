@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-beta1
 
 ### Breaking Changes
 
@@ -12,8 +12,29 @@
 
 ### Bug Fixes
 
-- Use USB-Serial/JTAG as the primary console on ESP32-C3-DevKit-RUST-1, ESP32-C3-DevKit-RUST-2, ESP32-S3-BOX-Lite, ESP32-S3-EYE, ESP32-P4X-C5-Function-EV-Board, ESP-DualKey and ESP-SensairShuttle. Their only USB port is the chip's USB-Serial/JTAG, which the default console configuration used for output only, so console input never reached the application.
+- Use USB-Serial/JTAG as the primary console on ESP32-C3-DevKit-RUST-1, ESP32-C3-DevKit-RUST-2, ESP32-C3-LCDkit, ESP32-S3-BOX-Lite, ESP32-S3-EYE, ESP-VoCat V1.0, ESP Thread Border Router, ESP32-P4X-Function-EV-Board, ESP32-P4X-C5-Function-EV-Board, ESP-DualKey and ESP-SensairShuttle. Their debug USB port uses the chip's built-in USB-Serial/JTAG without a USB-to-UART bridge, which the default console configuration used for output only, so console input never reached the application.
 - Keep the ESP-VoCat V1.2 green LED off during device initialization with `init_level: 1`. The LED is active-low, so the default initialization at `active_level` turned it on at every boot.
+- Use the external master clock (MCLK) for the ES8311 on ESP32-P4-Function-EV-Board, ESP32-P4X-Function-EV-Board, ESP32-P4X-C5-Function-EV-Board, and ESP32-S3-Korvo-2 V3 (`no_mclk: false`). This improves the signal-to-noise ratio of 8 kHz recordings on ESP32-P4-Function-EV-Board and of the playback reference on ESP32-S3-Korvo-2 V3 during 16 kHz full-duplex operation with four 32-bit TDM slots.
+- Correct the configured power amplifier gain on ESP32-P4-Function-EV-Board and ESP32-P4X-Function-EV-Board from 6 dB to 4.1 dB to match the NS4150B circuit.
+- Configure GPIO1 on ESP32-S3-BOX-3 as an input to read the active-low hardware mute switch.
+- Reserve GPIO47 for LEDC backlight control on ESP32-S3-BOX-3. Use `lcd_brightness` or `ledc_backlight` instead of the previously generated `gpio_backlight_control` peripheral.
+- Enable the shared 3.3 V supply before probing the ES8311 or touch controller on ESP-Mosaico v1.1 and v1.2, including when initializing these devices individually.
+- Retry CST9220 initialization once on ESP-Mosaico v1.1 and v1.2 if the touch controller does not respond after the shared supply turns on.
+- Initialize the ESP-Mosaico CO5300 panel with its 480 × 480 address window and clear the default panel offset to keep the full image visible.
+- Keep the ESP32-S31-Korvo-1 SD card powered during GPIO39 initialization to prevent intermittent SD card timeouts on cold boot.
+- Target ESP32-P4 v3.x on ESP32-P4X-C5-Function-EV-Board by default. ESP-IDF v5.4.4 otherwise builds firmware for v0.x and v1.x chips. In existing projects, set `CONFIG_ESP32P4_SELECTS_REV_LESS_V3=n` in `sdkconfig` and rebuild.
+
+### Modifications
+
+- Use APLL for I2S playback and recording on ESP32-S31-Korvo-1, ESP-Mosaico, and ESP32-S31-Function-CoreBoard-1, including when the audio codec reconfigures the sample rate.
+- On ESP32-S31-Function-CoreBoard-1, increase the default Octal PSRAM speed from 200 MHz to 250 MHz (500 MHz MPLL) and remove `CONFIG_ETH_EMAC_RGMII_TX_CLK_SRC_APLL=y` so RGMII Ethernet uses the default MPLL clock and can run concurrently with APLL-clocked I2S audio.
+- Record the CO5300 panel's partial-refresh alignment (4 pixels horizontally and 2 vertically) and TE signal wiring (GPIO43) for ESP-Mosaico v1.0 and v1.2.
+
+### Known Issues
+
+- With external MCLK and `esp_codec_dev` 2.0.0-beta5, opening 24-bit stereo playback at 24 kHz or 44.1 kHz with the default clock settings returns `ESP_ERR_NOT_SUPPORTED` on ESP32-P4-Function-EV-Board, ESP32-P4X-Function-EV-Board, and ESP32-S3-Korvo-2 V3.
+- On ESP32-S3-Korvo-2 V3 with `esp_codec_dev` 2.0.0-rc1 and external MCLK, 24-bit stereo playback works at 24 kHz. At 44.1 kHz, opening the stream still returns `ESP_ERR_NOT_SUPPORTED` with the default 384× MCLK.
+- On ESP-Mosaico v1.2 with `esp_codec_dev` 2.0.0-rc1 and ESP-IDF 6.2 (7b9cc1ac79f), switching the default 16-bit I2S configuration to 24-bit playback at 24 kHz or 44.1 kHz fails during slot reconfiguration. The driver checks the previous 256× MCLK before applying the new clock.
 
 ## 0.7.3
 

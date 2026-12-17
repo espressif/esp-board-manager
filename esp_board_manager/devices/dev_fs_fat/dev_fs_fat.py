@@ -253,3 +253,7 @@ def parse(name: str, full_config: dict, peripherals_dict=None) -> dict:
             'sub_cfg': sub_cfg_union
         }
     }
+
+
+def get_defines(name: str, parse_result: dict) -> dict:
+    return {'MOUNT_POINT': parse_result['struct_init']['mount_point']}

@@ -20,13 +20,12 @@
 static const char *TAG = "DEV_LITTLEFS_SUB_SPI";
 
 #ifdef CONFIG_LITTLEFS_SDMMC_SUPPORT
-static void dev_littlefs_call_host_deinit(const sdmmc_host_t *host_config)
+static esp_err_t dev_littlefs_call_host_deinit(const sdmmc_host_t *host_config)
 {
     if (host_config->flags & SDMMC_HOST_FLAG_DEINIT_ARG) {
-        host_config->deinit_p(host_config->slot);
-    } else {
-        host_config->deinit();
+        return host_config->deinit_p(host_config->slot);
     }
+    return host_config->deinit();
 }
 #endif  /* CONFIG_LITTLEFS_SDMMC_SUPPORT */
 
@@ -155,27 +154,39 @@ int dev_littlefs_sub_spi_deinit(void *device_handle)
     return -1;
 #else
     dev_littlefs_handle_t *handle = (dev_littlefs_handle_t *)device_handle;
+    esp_err_t ret = ESP_OK;
+    esp_err_t err;
     if (handle->card) {
-        esp_err_t ret = esp_vfs_littlefs_unregister_sdmmc(handle->card);
-        if (ret != ESP_OK) {
-            ESP_LOGW(TAG, "Failed to unregister LittleFS SDSPI card: %s", esp_err_to_name(ret));
+        err = esp_vfs_littlefs_unregister_sdmmc(handle->card);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to unregister LittleFS SDSPI card: %s", esp_err_to_name(err));
+            ret = err;
         }
     }
 
-    dev_littlefs_call_host_deinit(&handle->host);
+    err = dev_littlefs_call_host_deinit(&handle->host);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to deinitialize SDSPI host: %s", esp_err_to_name(err));
+        ret = ret != ESP_OK ? ret : err;
+    }
 
     dev_littlefs_config_t *cfg = NULL;
-    esp_board_device_get_config_by_handle(device_handle, (void **)&cfg);
+    err = esp_board_device_get_config_by_handle(device_handle, (void **)&cfg);
+    if (err == ESP_OK && cfg == NULL) {
+        err = ESP_ERR_INVALID_STATE;
+    }
+    ret = ret != ESP_OK ? ret : err;
     if (cfg) {
-        int ret = esp_board_periph_unref_handle(cfg->sub_cfg.spi.spi_bus_name);
-        if (ret != 0) {
-            ESP_LOGW(TAG, "Failed to unref SPI peripheral handle: %d", ret);
+        err = esp_board_periph_unref_handle(cfg->sub_cfg.spi.spi_bus_name);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to unref SPI peripheral handle: %d", err);
+            ret = ret != ESP_OK ? ret : err;
         }
     }
 
     free(handle->card);
     free(handle);
-    return 0;
+    return ret;
 #endif  /* CONFIG_LITTLEFS_SDMMC_SUPPORT */
 }
 

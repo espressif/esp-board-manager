@@ -211,18 +211,17 @@ def _format_metadata_yaml(yaml_text: str) -> str:
     return '\n'.join(formatted) + '\n'
 
 
+def _format_io_conflict_owner(record: Dict[str, Any]) -> str:
+    owner = f"{record['owner_name']} ({record['owner_type']}).{record['io_field']}"
+    if record['artifact'].get('init_skip') is True:
+        owner += ' [init_skip=true]'
+    return owner
+
+
 def _format_io_conflict_message(first: Dict[str, Any], second: Dict[str, Any], pin: Any) -> str:
     return (
-        'IO conflict: %s (%s).%s <-> %s (%s).%s on GPIO %s'
-        % (
-            first.get('owner_name'),
-            first.get('owner_type'),
-            first.get('io_field'),
-            second.get('owner_name'),
-            second.get('owner_type'),
-            second.get('io_field'),
-            _display_gpio_pin(pin),
-        )
+        f'IO conflict: {_format_io_conflict_owner(first)} <-> {_format_io_conflict_owner(second)} '
+        f'on GPIO {_display_gpio_pin(pin)}'
     )
 
 

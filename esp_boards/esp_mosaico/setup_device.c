@@ -11,31 +11,18 @@
  * concrete panel; without this translation unit the board does not link.
  * dev_lcd_touch's I2C path calls lcd_touch_factory_entry_t the same way.
  *
- * Panel: CO5300 AMOLED on a QSPI bus, driven by espressif/esp_lcd_co5300
- * (named in board_devices.yaml). The device schema has no field for the
- * driver's co5300_vendor_config_t, so the YAML leaves vendor_config NULL and
- * this factory supplies one — it must, because use_qspi_interface lives there
- * and nothing else tells the driver the bus is quad. The YAML's io_spi_config
- * (dc_gpio_num -1, lcd_cmd_bits 32, quad_mode) already matches the driver's own
- * CO5300_PANEL_IO_QSPI_CONFIG macro, so the two halves agree.
- *
- * init_cmds is left NULL ON PURPOSE: esp_lcd_co5300 then runs its own
- * vendor_specific_init_default table. No init sequence is invented here.
- *
- * KNOWN GAP, not a guess: that default table addresses a 466x466 window at an
- * x offset of 6 (CASET 0x0006..0x01DD, RASET 0x0000..0x01D1) — the geometry of
- * the common 466x466 CO5300 module, not this board's 480x480 panel. No
- * 480x480 CO5300 sequence exists in the driver component, in esp-bsp, or in
- * any Espressif source reachable from here, so none is written. If a real
- * board shows a shifted or clipped image, the fix is a vendor table from the
- * panel supplier (passed through init_cmds) and/or esp_lcd_panel_set_gap() by
- * the application — it is NOT something to derive by trial here.
+ * Panel: 480x480 CO5300 AMOLED on a QSPI bus, driven by espressif/esp_lcd_co5300
+ * (named in board_devices.yaml). The driver's built-in default table targets a
+ * 466x466 panel with an X offset of 6. This factory supplies the verified
+ * 480x480 sequence from esp-mosaico-bsp, leaves the pixel format to the
+ * driver (COLMOD) and clears the panel gap to (0, 0).
  *
  * Touch: CST9220, driven by espressif/esp_lcd_touch_cst9220 (named in
  * board_devices.yaml), with native contact IDs and multi-touch support.
  * Its own probe runs, so no touch register table is needed.
  */
 
+#include <stdint.h>
 #include <string.h>
 #include "esp_board_device.h"
 #include "esp_lcd_panel_io.h"
@@ -54,11 +41,26 @@
 static const char *TAG = "ESP_MOSAICO_SETUP";
 
 #if defined(HAS_CO5300)
+static const co5300_lcd_init_cmd_t s_mosaico_co5300_init[] = {
+    {0x11, NULL, 0, 600},
+    {0xFE, (uint8_t[]) {0x20}, 1, 0},
+    {0x19, (uint8_t[]) {0x10}, 1, 0},
+    {0x1C, (uint8_t[]) {0xA0}, 1, 0},
+    {0xFE, (uint8_t[]) {0x00}, 1, 0},
+    {0xC4, (uint8_t[]) {0x80}, 1, 0},
+    {0x53, (uint8_t[]) {0x20}, 1, 0},
+    {0x51, (uint8_t[]) {0xFF}, 1, 0},
+    {0x63, (uint8_t[]) {0xFF}, 1, 0},
+    {0x2A, (uint8_t[]) {0x00, 0x00, 0x01, 0xDF}, 4, 0},
+    {0x2B, (uint8_t[]) {0x00, 0x00, 0x01, 0xDF}, 4, 0},
+    {0x29, NULL, 0, 600},
+};
+
 __attribute__((weak)) esp_err_t lcd_panel_factory_entry_t(esp_lcd_panel_io_handle_t io, const esp_lcd_panel_dev_config_t *panel_dev_config, esp_lcd_panel_handle_t *ret_panel)
 {
     static const co5300_vendor_config_t vendor_config = {
-        .init_cmds = NULL,  /* use the driver's default sequence */
-        .init_cmds_size = 0,
+        .init_cmds = s_mosaico_co5300_init,
+        .init_cmds_size = sizeof(s_mosaico_co5300_init) / sizeof(s_mosaico_co5300_init[0]),
         .flags = {
             .use_qspi_interface = 1,
         },
@@ -71,6 +73,13 @@ __attribute__((weak)) esp_err_t lcd_panel_factory_entry_t(esp_lcd_panel_io_handl
     esp_err_t ret = esp_lcd_new_panel_co5300(io, &panel_dev_cfg, ret_panel);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to create CO5300 panel: %s", esp_err_to_name(ret));
+        return ret;
+    }
+    ret = esp_lcd_panel_set_gap(*ret_panel, 0, 0);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to set CO5300 panel gap: %s", esp_err_to_name(ret));
+        esp_lcd_panel_del(*ret_panel);
+        *ret_panel = NULL;
         return ret;
     }
     return ESP_OK;

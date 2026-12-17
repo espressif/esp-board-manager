@@ -5,6 +5,7 @@
  * See LICENSE file for details.
  */
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include "esp_log.h"
@@ -160,6 +161,10 @@ esp_err_t esp_board_periph_init(const char *name)
     }
 
     /* Existing reference fast path; concurrent init/deinit of this peripheral is not supported. */
+    if (list->ref_count == UINT8_MAX) {
+        ESP_LOGE(TAG, "Peripheral %s reference count limit reached", name);
+        return ESP_ERR_INVALID_STATE;
+    }
     if (list->ref_count > 0) {
         list->ref_count++;
         ESP_LOGI(TAG, "Reuse periph: %s, ref_count=%d", name, list->ref_count);
@@ -171,6 +176,11 @@ esp_err_t esp_board_periph_init(const char *name)
     ret = esp_board_runtime_lock();
     ESP_BOARD_RETURN_ON_ERROR(ret, TAG, "Failed to lock runtime for periph init: %s", name);
 
+    if (list->ref_count == UINT8_MAX) {
+        esp_board_runtime_unlock();
+        ESP_LOGE(TAG, "Peripheral %s reference count limit reached", name);
+        return ESP_ERR_INVALID_STATE;
+    }
     if (list->ref_count > 0) {
         list->ref_count++;
         esp_board_runtime_unlock();
@@ -228,7 +238,7 @@ esp_err_t esp_board_periph_init(const char *name)
         if (list->periph_handle == NULL) {
             (void)esp_board_runtime_set_initialized(name, false);
         } else {
-            ESP_LOGE(TAG, "Peripheral %s init left unreleased resources; restart required", name);
+            esp_board_runtime_mark_failed(name, ESP_BOARD_DRIVER_CLEANUP_FAILED);
         }
         ESP_LOGE(TAG, "Failed to init periph: %s", name);
         return ret;
@@ -242,6 +252,7 @@ esp_err_t esp_board_periph_init(const char *name)
 esp_err_t esp_board_periph_get_handle(const char *name, void **periph_handle)
 {
     ESP_BOARD_RETURN_ON_FALSE(name && periph_handle, ESP_BOARD_ERR_PERIPH_INVALID_ARG, TAG, "Invalid args");
+    *periph_handle = NULL;
     esp_err_t prepare_ret = ensure_board_prepared();
     ESP_BOARD_RETURN_ON_ERROR(prepare_ret, TAG, "Board prepare failed before peripheral handle lookup");
 
@@ -261,7 +272,7 @@ esp_err_t esp_board_periph_get_name_by_handle(void *periph_handle, const char **
     /* Search through all peripheral list entries */
     esp_board_periph_list_t *list = periph_list;
     while (list) {
-        if (list->periph_handle == periph_handle) {
+        if (list->periph_handle == periph_handle && !esp_board_runtime_get_failure(list->name)) {
             *name = list->name;
             ESP_LOGD(TAG, "Found peripheral name: %s for handle: %p", list->name, periph_handle);
             return ESP_OK;
@@ -275,6 +286,7 @@ esp_err_t esp_board_periph_get_name_by_handle(void *periph_handle, const char **
 esp_err_t esp_board_periph_ref_handle(const char *name, void **periph_handle)
 {
     ESP_BOARD_RETURN_ON_FALSE(name && periph_handle, ESP_BOARD_ERR_PERIPH_INVALID_ARG, TAG, "Invalid args");
+    *periph_handle = NULL;
 
     esp_err_t ret = esp_board_periph_init(name);
     ESP_BOARD_RETURN_ON_ERROR(ret, TAG, "Failed to init periph: %s on ref handle", name);
@@ -445,8 +457,7 @@ esp_err_t esp_board_periph_init_custom(const char *name, esp_board_periph_init_f
         ESP_BOARD_RETURN_ON_FALSE(list, ESP_ERR_NO_MEM, TAG, "Failed to create list entry for %s", name);
     }
 
-    if (list->periph_handle != NULL && list->ref_count == 0) {
-        ESP_LOGE(TAG, "Peripheral %s init left unreleased resources; restart required", name);
+    if (list->ref_count == 0 && esp_board_runtime_is_initialized(name)) {
         return ESP_ERR_INVALID_STATE;
     }
 
@@ -504,7 +515,7 @@ esp_err_t esp_board_periph_init_custom(const char *name, esp_board_periph_init_f
                 handle->init = NULL;
                 handle->deinit = NULL;
             } else {
-                ESP_LOGE(TAG, "Peripheral %s init left unreleased resources; restart required", name);
+                esp_board_runtime_mark_failed(name, ESP_BOARD_DRIVER_CLEANUP_FAILED);
             }
             ESP_LOGE(TAG, "Failed to init periph: %s", name);
             return ESP_BOARD_ERR_PERIPH_INIT_FAILED;
@@ -533,48 +544,30 @@ esp_err_t esp_board_periph_deinit(const char *name)
     esp_board_periph_list_t *list = find_periph_list(name);
     ESP_BOARD_RETURN_ON_FALSE(list, ESP_BOARD_ERR_PERIPH_NO_HANDLE, TAG, "No list entry found for %s", name);
 
-    /* Check if peripheral is initialized */
+    if (list->ref_count == 0) {
+        return esp_board_runtime_is_initialized(name) ? ESP_ERR_INVALID_STATE : ESP_OK;
+    }
     if (!list->periph_handle) {
-        ESP_LOGW(TAG, "Peripheral %s not initialized", name);
+        return ESP_OK;
+    }
+    if (list->ref_count > 1) {
+        list->ref_count--;
         return ESP_OK;
     }
 
-    if (list->ref_count == 0) {
-        ESP_LOGE(TAG, "Peripheral %s init left unreleased resources; restart required", name);
-        return ESP_ERR_INVALID_STATE;
+    esp_board_periph_deinit_func bound_deinit =
+        (esp_board_periph_deinit_func)esp_board_runtime_get_bound_deinit(name);
+    ESP_BOARD_RETURN_ON_FALSE(bound_deinit, ESP_BOARD_ERR_PERIPH_NO_INIT, TAG, "No deinit function for periph: %s", name);
+
+    /* The callback may destroy the handle even when it returns an error. */
+    list->ref_count = 0;
+    esp_err_t ret = bound_deinit(list->periph_handle);
+    list->periph_handle = NULL;
+    if (ret != ESP_OK) {
+        esp_board_runtime_mark_failed(name, ESP_BOARD_DRIVER_CLEANUP_FAILED);
+        return ret;
     }
-
-    uint8_t old_ref_count = list->ref_count;
-
-    /* Decrement reference count */
-    list->ref_count--;
-    ESP_LOGI(TAG, "Deinit peripheral %s ref_count: %d", name, list->ref_count);
-
-    /* Only deinitialize if ref_count reaches 0 */
-    if (list->ref_count == 0) {
-        /* Use deinit snapshotted at 0->1 init; do not re-resolve ops */
-        esp_board_periph_deinit_func bound_deinit =
-            (esp_board_periph_deinit_func)esp_board_runtime_get_bound_deinit(name);
-        if (!bound_deinit) {
-            list->ref_count = old_ref_count;
-            ESP_LOGE(TAG, "No deinit function for periph: %s", name);
-            return ESP_BOARD_ERR_PERIPH_NO_INIT;
-        }
-
-        esp_err_t ret = bound_deinit(list->periph_handle);
-        if (ret != ESP_OK) {
-            list->ref_count = old_ref_count;
-            ESP_LOGE(TAG, "Failed to deinit periph: %s", name);
-            return ret;
-        }
-
-        list->periph_handle = NULL;
-        (void)esp_board_runtime_set_initialized(name, false);
-    } else {
-        ESP_LOGW(TAG, "Peripheral %s still has %d references, not deinitializing", name, list->ref_count);
-    }
-
-    return ESP_OK;
+    return esp_board_runtime_set_initialized(name, false);
 }
 
 esp_err_t esp_board_periph_show(const char *name)
@@ -593,7 +586,9 @@ esp_err_t esp_board_periph_show(const char *name)
         ESP_LOGI(TAG, "  Format: %s", desc->format ? desc->format : "N/A");
         ESP_LOGI(TAG, "  Config size: %d", desc->cfg_size);
         ESP_LOGI(TAG, "  ID: %d", desc->id);
-        if (list) {
+        if (esp_board_runtime_get_failure(desc->name)) {
+            ESP_LOGI(TAG, "  Status: Cleanup failed, restart required");
+        } else if (list) {
             ESP_LOGI(TAG, "  Handle: %p", list->periph_handle);
             ESP_LOGI(TAG, "  Status: %s", list->periph_handle ? "Initialized" : "Not initialized");
             ESP_LOGI(TAG, "  Ref count: %d", list->ref_count);
@@ -611,7 +606,9 @@ esp_err_t esp_board_periph_show(const char *name)
             ESP_LOGI(TAG, "  Format: %s", desc->format ? desc->format : "N/A");
             ESP_LOGI(TAG, "  Config size: %d", desc->cfg_size);
             ESP_LOGI(TAG, "  ID: %d", desc->id);
-            if (list) {
+            if (esp_board_runtime_get_failure(desc->name)) {
+                ESP_LOGI(TAG, "  Status: Cleanup failed, restart required");
+            } else if (list) {
                 ESP_LOGI(TAG, "  Handle: %p", list->periph_handle);
                 ESP_LOGI(TAG, "  Status: %s", list->periph_handle ? "Initialized" : "Not initialized");
                 ESP_LOGI(TAG, "  Ref count: %d", list->ref_count);
@@ -654,21 +651,22 @@ esp_err_t esp_board_periph_deinit_all(void)
         return ESP_ERR_INVALID_STATE;
     }
 
-    const esp_board_periph_desc_t *desc = g_esp_board_peripherals;
-    esp_err_t ret;
+    /* A failed device can still own a bus. Repeating a failed batch can
+     * also consume another caller's reference to a shared peripheral. */
+    if (esp_board_runtime_has_cleanup_failure()) {
+        return ESP_ERR_INVALID_STATE;
+    }
 
-    /* Deinitialize all peripherals in the list */
-    while (desc && desc->name) {
-        if (desc->init_skip && find_periph_list(desc->name) == NULL) {
-            desc = desc->next;
+    esp_err_t result = ESP_OK;
+    for (const esp_board_periph_desc_t *desc = g_esp_board_peripherals; desc && desc->name; desc = desc->next) {
+        esp_board_periph_list_t *list = find_periph_list(desc->name);
+        if (!list || list->ref_count == 0) {
             continue;
         }
-
-        ret = esp_board_periph_deinit(desc->name);
-        if (ret != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to deinitialize peripheral: %s", desc->name);
+        esp_err_t ret = esp_board_periph_deinit(desc->name);
+        if (ret != ESP_OK && result == ESP_OK) {
+            result = ret;
         }
-        desc = desc->next;
     }
-    return ESP_OK;
+    return result;
 }

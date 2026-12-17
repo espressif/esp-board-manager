@@ -15,6 +15,7 @@ if [[ "$HOST_DEFINES" != *"#define __ELF__ "* ]]; then
 fi
 
 COMMON_FLAGS=(-Wl,-T,"$ROOT/test_apps/host_tests/support/esp_board_sections.ld" -std=c17 -Wall -Wextra -Werror -D_DEFAULT_SOURCE -DCONFIG_ESP_BOARD_MANAGER_WRITABLE_TABLES=1 -DCONFIG_ESP_BOARD_MANAGER_DEVICE_TABLE_MAX_NUM=3 -DCONFIG_ESP_BOARD_MANAGER_PERIPH_TABLE_MAX_NUM=3 -I"$STUBS" -I"$ROOT/include" -I"$HDR" -I"$ROOT/devices/dev_power_ctrl")
+COMMON_FLAGS+=(-DCONFIG_ESP_BOARD_DEV_POWER_CTRL_SUPPORT=1 -I"$ROOT/devices/dev_custom")
 
 # The generator regression suite supplies real revision apply sources here.
 REVISION_SOURCES=()
@@ -32,12 +33,19 @@ cc "${COMMON_FLAGS[@]}" \
   "$ROOT/src/esp_board_manager.c" \
   "$ROOT/src/esp_board_periph.c" \
   "$ROOT/src/esp_board_device.c" \
+  "$ROOT/devices/dev_custom/dev_custom.c" \
   "$ROOT/devices/dev_power_ctrl/dev_power_ctrl_sub_custom.c" \
   "${REVISION_SOURCES[@]}"
 
 "$OUT"
 # Unrecoverable cases run in fresh processes; production has no reset/recovery API.
-for failure_case in failed-bulk-device-init failed-bulk-periph-init failed-device-init failed-periph-init failed-legacy-periph-init failed-hook-periph failed-hook-lookups failed-hook-device failed-hook-base failed-hook-replace failed-hook-add failed-hook-preflight failed-hook-handle; do
+for failure_case in failed-oled-init failed-oled-deinit failed-periph-deinit failed-custom-power-deinit \
+                    failed-preinit-power-init failed-unacquired-power-dep failed-custom-power-unref \
+                    failed-powered-device-deinit failed-power-rollback failed-dual-binding failed-dependency-rollback \
+                    failed-unpowered-device failed-dependency-release failed-powered-dependency-release \
+                    failed-bulk-device-init failed-bulk-periph-init failed-device-init failed-powered-device-init \
+                    failed-periph-init failed-legacy-periph-init failed-hook-periph failed-hook-lookups \
+                    failed-hook-device failed-hook-base failed-hook-replace failed-hook-add failed-hook-preflight failed-hook-handle; do
   "$OUT" "$failure_case"
 done
 if [[ -n "${BMGR_HOST_REVISION_DIR:-}" ]]; then

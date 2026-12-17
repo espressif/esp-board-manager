@@ -83,6 +83,7 @@ devices:
         gain: 6
         active_level: 1
       - i2s_name: i2s_audio_out
+        clk_src: I2S_CLK_SRC_APLL
       - i2c_name: i2c_master
         address: 0x20
         frequency: 400000
@@ -103,6 +104,7 @@ devices:
         label: [FL, FR, RE, NA]
     peripherals:
       - i2s_name: i2s_audio_in
+        clk_src: I2S_CLK_SRC_APLL
       - i2c_name: i2c_master
         address: 0x20
         frequency: 400000

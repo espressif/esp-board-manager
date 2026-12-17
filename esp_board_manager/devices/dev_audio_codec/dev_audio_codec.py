@@ -534,6 +534,47 @@ def _parse_codec_label(value, device_name: str) -> str:
     raise ValueError(f'Audio codec device {device_name} adc_cfg.label must be a string or list')
 
 
+def _parse_mic_coord(device_name: str, coords, adc_enabled: bool, adc_label: str) -> list:
+    field = f'Audio codec device {device_name} config.mic_coord'
+    if not isinstance(coords, list):
+        raise ValueError(f'{field} must be a list of microphone positions')
+    if not coords:
+        return []
+    if not adc_enabled:
+        raise ValueError(f'{field} requires adc_enabled')
+
+    # Match the channel order and label tokens accepted by esp_codec_dev.
+    labels = [label.strip(' \t\r\n') for label in adc_label.split(',')]
+    valid_labels = {'FC', 'FL', 'FR', 'SL', 'SR', 'BL', 'BR', 'RE', 'NA'}
+    if len(labels) > 8 or any(label not in valid_labels for label in labels):
+        raise ValueError(f'{field} requires 1 to 8 valid labels in config.adc_cfg.label')
+
+    positions = []
+    seen_ids = set()
+    float32_max = float.fromhex('0x1.fffffep127')
+    for index, point in enumerate(coords):
+        entry = f'{field}[{index}]'
+        if not isinstance(point, dict) or point.keys() != {'adc_label_id', 'x', 'y', 'z'}:
+            raise ValueError(f'{entry} must contain adc_label_id, x, y and z')
+        label_id = point['adc_label_id']
+        if type(label_id) is not int or not 1 <= label_id <= len(labels):
+            raise ValueError(f'{entry}.adc_label_id must be an integer from 1 to {len(labels)}')
+        if labels[label_id - 1] in ('RE', 'NA'):
+            raise ValueError(f'{entry}.adc_label_id {label_id} identifies {labels[label_id - 1]}, not a microphone')
+        if label_id in seen_ids:
+            raise ValueError(f'{entry}.adc_label_id {label_id} is duplicated')
+        seen_ids.add(label_id)
+
+        position = {'adc_label_id': label_id}
+        for axis in ('x', 'y', 'z'):
+            value = point[axis]
+            if type(value) not in (int, float) or not -float32_max <= value <= float32_max:
+                raise ValueError(f'{entry}.{axis} must be a finite float32 value in meters')
+            position[axis] = float(value)
+        positions.append(position)
+    return positions
+
+
 def _parse_codec_cfg_map(device_name: str, device_config: dict, key: str) -> dict:
     value = device_config.get(key, {})
     if value is None:
@@ -712,7 +753,25 @@ def parse(name: str, config: dict, peripherals_dict=None) -> dict:
             'metadata_size': metadata_size,
         }
     }
+    positions = _parse_mic_coord(name, device_config.get('mic_coord', []), adc_enabled, codec_adc_cfg['label'])
+    if positions:
+        array_name = f'esp_bmgr_{c_name}_mic_coord'
+        result['extra_configs'] = [{
+            'struct_type': 'const board_codec_mic_coord_t',
+            'struct_var': f'{array_name}[]',
+            'struct_init': positions,
+        }]
+        result['struct_init']['mic_coord'] = array_name
+        result['struct_init']['mic_num'] = len(positions)
     return result
+
+
+def get_defines(name: str, parse_result: dict) -> dict:
+    struct_init = parse_result['struct_init']
+    return {
+        'ADC_ENABLED': bool(struct_init['adc_enabled']),
+        'DAC_ENABLED': bool(struct_init['dac_enabled']),
+    }
 
 
 def extract_metadata(name: str, raw_config: dict, parse_result: dict, context: dict) -> dict:

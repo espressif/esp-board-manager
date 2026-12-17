@@ -52,7 +52,9 @@ from generators.config_generator import (
 from generators.peripheral_parser import PeripheralParser
 from generators.device_parser import DeviceParser
 from generators.name_validator import parse_component_name
+from generators.utils.main_idf_override import explicit_idf_target, registry_component_name
 from generators.board_metadata_generator import BoardMetadataGenerator
+from generators.device_defines_generator import DEVICE_DEFINES_FILENAME, write_device_defines
 from generators.utils.board_schema_version import (
     warn_if_invalid_board_yaml_schema_version,
     resolved_board_info_version_string,
@@ -71,7 +73,16 @@ from generators.utils.soc_capability_validator import (
     validate_i2s_port_direction_duplicates,
     validate_soc_capabilities,
 )
-from generators.sdkconfig_manager import SDKCONFIG_DEFAULTS_BOARD_FILE
+from generators.sdkconfig_manager import (
+    SDKCONFIG_DEFAULTS_BOARD_FILE,
+    SDKConfigManager,
+    build_target_mismatch_message,
+    cached_idf_target,
+    cached_sdkconfig_defaults,
+    defaults_cache_state,
+    expand_sdkconfig_defaults,
+    resolve_sdkconfig_defaults,
+)
 from generators.amend import (
     AmendError,
     AmendPlan,
@@ -186,7 +197,9 @@ class BoardConfigGenerator(LoggerMixin):
         )
         return None
 
-    def resolve_amend_plan(self, board_name: str, board_path: Optional[str] = None) -> bool:
+    def resolve_amend_plan(
+        self, board_name: str, board_path: Optional[str] = None, *, idf_target: Optional[str] = None,
+    ) -> bool:
         """Resolve auto-amend + explicit ``-a`` overlays into ``self.amend_plan``.
 
         Steps:
@@ -233,7 +246,7 @@ class BoardConfigGenerator(LoggerMixin):
         if not _env_flag_true('ESP_BOARD_MANAGER_DISABLE_AUTO_AMEND'):
             try:
                 auto_dirs = self.config_generator.scan_auto_amend_directories(
-                    board_name, self.board_customer_path
+                    board_name, self.board_customer_path, idf_target=idf_target,
                 )
             except Exception as exc:
                 self.logger.debug(f'   auto-amend scan failed: {exc}')
@@ -322,10 +335,9 @@ class BoardConfigGenerator(LoggerMixin):
         print(f'   • Generation Time: {version_info["generation_time"]}')
         print('')
 
-        # Determine the root directory for all GMF Board Manager resources
-        # Use script directory as root directory
+        # Board Manager resources are relative to the component directory.
         self.root_dir = Path(script_dir).resolve()
-        self.logger.info(f'ℹ️  Using script directory as root directory: {self.root_dir}')
+        self.logger.info(f'ℹ️  Board Manager component directory: {self.root_dir}')
         if self.project_dir:
             self.logger.info(f'ℹ️  Using project directory: {Path(self.project_dir).resolve()}')
 
@@ -1371,6 +1383,7 @@ class BoardConfigGenerator(LoggerMixin):
                 'type': p.type,
                 'role': p.role,
                 'format': p.format,
+                'init_skip': p.init_skip,
                 'raw': {
                     'name': p.name,
                     'type': p.type,
@@ -1571,6 +1584,7 @@ class BoardConfigGenerator(LoggerMixin):
                     'name': d.name,
                     'type': d.type,
                     'sub_type': full_config.get('sub_type'),
+                    'init_skip': d.init_skip,
                     'peripherals': [
                         periph.get('name')
                         for periph in peripherals
@@ -1635,7 +1649,8 @@ class BoardConfigGenerator(LoggerMixin):
 
     def _generate_board_revisions(self, periph_yaml_path, dev_yaml_path, board_path,
                                  base_peripherals, base_devices, extra_configs, extra_includes,
-                                 device_types, device_subtypes, peripheral_types):
+                                 device_types, device_subtypes, peripheral_types,
+                                 device_artifact_variants=None):
         board_plan = self.board_amend_plan
         if board_plan is None or not board_plan.board_revisions:
             return device_types, device_subtypes, peripheral_types
@@ -1673,6 +1688,8 @@ class BoardConfigGenerator(LoggerMixin):
                     extra_configs,
                     extra_includes,
                 )
+                if device_artifact_variants is not None:
+                    device_artifact_variants.append((revision_name, self._last_device_metadata_artifacts))
                 if dev_yaml_path:
                     for component, version in self.dependency_manager.extract_device_dependencies(
                             dev_yaml_path, amend_plan=self.amend_plan).items():
@@ -2290,7 +2307,8 @@ idf_component_set_property(${COMPONENT_NAME} WHOLE_ARCHIVE TRUE)
         return version_info
 
     def run(self, args, cached_boards=None):
-        self.writable_tables_enabled = bool(getattr(args, 'writable', False))
+        explicit_writable = bool(getattr(args, 'writable', False))
+        self.writable_tables_enabled = explicit_writable
         self.generation_mode = (
             'devices_only' if args.devices_only else
             'peripherals_only' if args.peripherals_only else
@@ -2303,6 +2321,20 @@ idf_component_set_property(${COMPONENT_NAME} WHOLE_ARCHIVE TRUE)
             cached_boards: Optional dict of pre-scanned boards to avoid re-scanning
         """
         self.logger.info('=== Board Manager Configuration Generator ===')
+
+        gen_defines = bool(getattr(args, 'gen_defines', False))
+        if gen_defines and explicit_writable:
+            self.logger.warning(
+                '--gen-defines with --writable emits static macros that do not reflect '
+                'C-defined runtime nodes or runtime table edits.'
+            )
+        if gen_defines and (args.peripherals_only or args.kconfig_only):
+            mode = '--kconfig-only' if args.kconfig_only else '--peripherals-only'
+            self.logger.warning(
+                'Skipping device defines generation with %s because devices are not processed for this output.',
+                mode,
+            )
+            gen_defines = False
 
         # Remember the customer path(s) so auto-amend scanning can reuse the
         # same customer roots that board discovery used.
@@ -2393,7 +2425,10 @@ idf_component_set_property(${COMPONENT_NAME} WHOLE_ARCHIVE TRUE)
         # Resolve auto-amend + explicit -a overlays now that the board is known.
         # Failure must abort before clearing generated files so a bad manifest
         # does not destroy the last good output.
-        if not self.resolve_amend_plan(selected_board, board_path):
+        idf_target = explicit_idf_target(getattr(args, 'idf_target', None))
+        if not idf_target and args.board_name and selected_info:
+            idf_target = selected_info.chip
+        if not self.resolve_amend_plan(selected_board, board_path, idf_target=idf_target):
             return False
         self.writable_tables_enabled = self.writable_tables_enabled or bool(
             self.board_amend_plan and self.board_amend_plan.board_revisions
@@ -2439,27 +2474,49 @@ idf_component_set_property(${COMPONENT_NAME} WHOLE_ARCHIVE TRUE)
                 self.logger.error(f'Board YAML error, aborting: {e}')
                 return False
 
-        current_board = None
         sdkconfig_preserved_same_board = False
+        skip_sdkconfig_check = getattr(args, 'skip_sdkconfig_check', False)
         sdkconfig_path = os.path.join(project_root, 'sdkconfig') if project_root else str(Path.cwd() / 'sdkconfig')
+        chip_name = None
 
         if project_root:
-            # Capture current board name BEFORE clearing the directory
-            current_board = self.get_current_board_name(project_root)
-            current_board_path = self.get_current_board_path(project_root) or current_board_path
+            if not args.kconfig_only and os.path.exists(sdkconfig_path):
+                if current_board_path is None:
+                    sdkconfig_preserved_same_board = self.get_current_board_name(project_root) == selected_board
+                elif board_path:
+                    sdkconfig_preserved_same_board = Path(current_board_path).resolve() == Path(board_path).resolve()
+
+            # A target mismatch must leave the previous board_manager.defaults intact.
+            if sdkconfig_preserved_same_board and not skip_sdkconfig_check and board_path:
+                chip_name = self.get_chip_name_from_board_path(board_path)
+                if not chip_name:
+                    self.logger.error(f'❌ Chip name not found in board_info.yaml for {selected_board}')
+                    return False
+                self.logger.info('   Checking CONFIG_IDF_TARGET matches board chip...')
+                ok_tgt, tgt_err = self.sdkconfig_manager.check_idf_target_matches_sdkconfig(
+                    sdkconfig_path=sdkconfig_path,
+                    expected_chip=chip_name,
+                )
+                if not ok_tgt:
+                    self.logger.error(f'❌ {tgt_err}')
+                    return False
 
             # Clean environment before generating new configuration
             self.logger.debug('   Cleaning environment...')
 
-            # 1.1 Remove CMakeCache.txt in build directory
-            try:
-                cmake_cache_path = os.path.join(project_root, 'build', 'CMakeCache.txt')
-                if os.path.exists(cmake_cache_path):
-                    os.remove(cmake_cache_path)
-                    self.logger.debug(f'   Removed build cache: {cmake_cache_path}')
-            except Exception as e:
-                self.logger.error(f'❌ Error: Failed to remove CMakeCache.txt: {e}')
-                return False
+            # Preserve explicit -D inputs across repeated selections of the same board.
+            build_dir = Path(getattr(args, 'build_dir', None) or (Path(project_root) / 'build'))
+            cached = cached_sdkconfig_defaults(build_dir) if sdkconfig_preserved_same_board else ''
+
+            # ESP-IDF needs CMakeCache.txt to recognize the directory during fullclean.
+            if not args.kconfig_only and board_path:
+                cached_target = cached_idf_target(build_dir)
+                chip_name = chip_name or self.get_chip_name_from_board_path(board_path)
+                target_chip = SDKConfigManager.normalize_idf_target_string(chip_name)
+                if cached_target and target_chip and cached_target != target_chip:
+                    self.logger.warning(build_target_mismatch_message(
+                        Path(project_root), build_dir, cached_target, selected_board, target_chip,
+                    ))
 
             # 1.2 Clear gen_bmgr_codes directory before generating new files
             if not self.clear_gen_bmgr_codes_directory(project_root):
@@ -2470,34 +2527,25 @@ idf_component_set_property(${COMPONENT_NAME} WHOLE_ARCHIVE TRUE)
             # Skip for --kconfig-only as it only generates Kconfig menu without board switching
             if not args.kconfig_only:
                 try:
-                    # Check if we should preserve sdkconfig (if board hasn't changed)
-                    should_clean_sdkconfig = True
-                    if os.path.exists(sdkconfig_path):
-                        selected_path = board_directory_path(selected_info)
-                        same_board = bool(
-                            current_board_path and selected_path and
-                            Path(current_board_path).resolve() == Path(selected_path).resolve()
-                        )
-                        if not same_board and current_board and current_board == selected_board:
-                            same_board = current_board_path is None
-                        if same_board:
-                            self.logger.info(f'ℹ️  Board unchanged ({selected_board}), preserving sdkconfig')
-                            should_clean_sdkconfig = False
-                            sdkconfig_preserved_same_board = True
-
-                        if should_clean_sdkconfig:
-                            # Backup next to generated board artifacts (fixed name, overwritten each time)
-                            gen_bmgr_codes_dir = self._get_gen_bmgr_codes_dir(project_root)
-                            os.makedirs(gen_bmgr_codes_dir, exist_ok=True)
-                            backup_path = os.path.join(gen_bmgr_codes_dir, 'sdkconfig.bmgr_board.old')
-                            shutil.copy2(sdkconfig_path, backup_path)
-                            self.logger.debug(f'   Backed up sdkconfig to: {backup_path}')
-                            # Remove original sdkconfig
-                            os.remove(sdkconfig_path)
-                            self.logger.info(f'⚠️  Removed sdkconfig by backup to {backup_path} to prevent configuration pollution')
+                    if sdkconfig_preserved_same_board:
+                        self.logger.info(f'ℹ️  Board unchanged ({selected_board}), preserving sdkconfig')
+                    elif os.path.exists(sdkconfig_path):
+                        # Backup next to generated board artifacts (fixed name, overwritten each time)
+                        gen_bmgr_codes_dir = self._get_gen_bmgr_codes_dir(project_root)
+                        os.makedirs(gen_bmgr_codes_dir, exist_ok=True)
+                        backup_path = os.path.join(gen_bmgr_codes_dir, 'sdkconfig.bmgr_board.old')
+                        shutil.copy2(sdkconfig_path, backup_path)
+                        self.logger.debug(f'   Backed up sdkconfig to: {backup_path}')
+                        # Remove original sdkconfig
+                        os.remove(sdkconfig_path)
+                        self.logger.info(f'⚠️  Removed sdkconfig by backup to {backup_path} to prevent configuration pollution')
                 except Exception as e:
                     self.logger.error(f'❌ Error: Failed to backup/remove sdkconfig: {e}')
                     return False
+        else:
+            # Only the project-root path runs the full generated-directory cleanup.
+            gen_dir = Path(self._get_gen_bmgr_codes_dir(self.get_effective_project_dir()))
+            (gen_dir / DEVICE_DEFINES_FILENAME).unlink(missing_ok=True)
 
         # 3. Find configuration files for selected board
         self.logger.info('⚙️  Step 3/8: Finding board configuration files...')
@@ -2620,6 +2668,7 @@ idf_component_set_property(${COMPONENT_NAME} WHOLE_ARCHIVE TRUE)
         else:
             self.logger.info('⏭️  Step 5/8: Processing devices... (SKIPPED)')
 
+        device_artifact_variants = [('base', self._last_device_metadata_artifacts)] if gen_defines else None
         if self.board_amend_plan and self.board_amend_plan.board_revisions:
             self._last_revision_dependencies = {}
             try:
@@ -2636,6 +2685,7 @@ idf_component_set_property(${COMPONENT_NAME} WHOLE_ARCHIVE TRUE)
                     device_types,
                     device_subtypes,
                     peripheral_types,
+                    device_artifact_variants=device_artifact_variants,
                 )
                 for component, version in self._last_revision_dependencies.items():
                     if component in device_dependencies and device_dependencies[component] != version:
@@ -2692,7 +2742,7 @@ idf_component_set_property(${COMPONENT_NAME} WHOLE_ARCHIVE TRUE)
                 f'⚠️  Project root not found, using current directory for generated project artifacts: {project_artifact_root}'
             )
 
-        # 7. Update sdkconfig based on board device and peripheral types
+        # 7. Generate board defaults and check any preserved sdkconfig against them.
         self.logger.info('⚙️  Step 7/8: Updating SDK configuration...')
 
         # Get chip name from board_info.yaml (needed for both sdkconfig and sdkconfig.defaults)
@@ -2701,46 +2751,10 @@ idf_component_set_property(${COMPONENT_NAME} WHOLE_ARCHIVE TRUE)
             self.logger.error(f'❌ Board path not found for {selected_board}')
             return False
 
-        chip_name = self.get_chip_name_from_board_path(board_path)
+        chip_name = chip_name or self.get_chip_name_from_board_path(board_path)
         if not chip_name:
             self.logger.error(f'❌ Chip name not found in board_info.yaml for {selected_board}')
             return False
-
-        # Keep current flow unchanged by limiting this check to:
-        # - existing sdkconfig
-        # - same-board rerun path where sdkconfig is preserved
-        # - non-kconfig-only mode
-        if (sdkconfig_preserved_same_board and
-                os.path.exists(sdkconfig_path) and
-                not getattr(args, 'skip_sdkconfig_check', False)):
-            self.logger.info('   Checking CONFIG_IDF_TARGET matches board chip...')
-            ok_tgt, tgt_err = self.sdkconfig_manager.check_idf_target_matches_sdkconfig(
-                sdkconfig_path=sdkconfig_path,
-                expected_chip=chip_name,
-            )
-            if not ok_tgt:
-                self.logger.error(f'❌ {tgt_err}')
-                return False
-
-            self.logger.info('   Checking sdkconfig consistency for board-manager symbols...')
-            consistency_result = self.sdkconfig_manager.ensure_sdkconfig_consistency(
-                sdkconfig_path=sdkconfig_path,
-                selected_board=selected_board,
-                device_types=device_types,
-                peripheral_types=peripheral_types,
-                device_subtypes=device_subtypes,
-                auto_fix=True,
-                project_path=project_root,
-            )
-            if not consistency_result.get('ok', False):
-                self.logger.error('❌ sdkconfig consistency check failed')
-                return False
-            if consistency_result.get('fixed', False):
-                fixed_items = consistency_result.get('fixed_items', [])
-                self.logger.info(f'✅ sdkconfig inconsistencies auto-fixed ({len(fixed_items)} items)')
-                self.logger.info('   Tip: run "idf.py reconfigure" before build to refresh generated config files')
-        elif getattr(args, 'skip_sdkconfig_check', False):
-            self.logger.info('   ⏭️  sdkconfig consistency check skipped by command line option')
 
         # # Check if auto-config is disabled via sdkconfig
         # auto_config_disabled_via_sdkconfig = False
@@ -2779,10 +2793,7 @@ idf_component_set_property(${COMPONENT_NAME} WHOLE_ARCHIVE TRUE)
         #     if result['enabled']:
         #         self.logger.info(f"✅ Updated {len(result['enabled'])} sdkconfig features")
 
-        # Apply board-specific sdkconfig defaults from sdkconfig.defaults.board
-        # Write to board_manager.defaults in project root instead of modifying sdkconfig.defaults
-        # This avoids conflicts with user's sdkconfig.defaults file
-        # Also adds CONFIG_IDF_TARGET, CONFIG_ESP_BOARD_XXX and CONFIG_ESP_BOARD_NAME
+        # Generate board_manager.defaults with board selection, capabilities, and sdkconfig.defaults.board.
         board_manager_defaults_file = str(Path(project_artifact_root) / 'components' / 'gen_bmgr_codes' / 'board_manager.defaults')
 
         board_defaults_result = self.sdkconfig_manager.generate_board_manager_defaults(
@@ -2790,7 +2801,7 @@ idf_component_set_property(${COMPONENT_NAME} WHOLE_ARCHIVE TRUE)
             project_path=project_artifact_root,
             board_name=selected_board,
             chip_name=chip_name,  # chip_name from board_info.yaml
-            output_file=board_manager_defaults_file,  # Write to project_root/board_manager.defaults
+            output_file=board_manager_defaults_file,
             device_types=device_types,
             peripheral_types=peripheral_types,
             device_subtypes=device_subtypes,
@@ -2798,6 +2809,8 @@ idf_component_set_property(${COMPONENT_NAME} WHOLE_ARCHIVE TRUE)
         if board_defaults_result['added']:
             self.logger.debug(f'✅ Generated board-specific defaults to {_resolved_log_path(board_manager_defaults_file)}')
             self.logger.debug(f'   The file will be automatically applied when compilation occurs')
+        elif sdkconfig_preserved_same_board and not skip_sdkconfig_check:
+            return False
 
         # If an amend plan is active, append each amend-supplied sdkconfig.defaults.board
         # in priority order (per-dir-item entries first, amend top-level last).
@@ -2811,6 +2824,58 @@ idf_component_set_property(${COMPONENT_NAME} WHOLE_ARCHIVE TRUE)
                 )
                 if append_result.get('added'):
                     self.logger.debug(f'   Appended amend {SDKCONFIG_DEFAULTS_BOARD_FILE} from {source_path}')
+
+        if sdkconfig_preserved_same_board and os.path.exists(sdkconfig_path) and not skip_sdkconfig_check:
+            project_board_defaults = self.sdkconfig_manager.resolve_project_board_defaults_path(
+                project_artifact_root, selected_board,
+            )
+            defaults = resolve_sdkconfig_defaults(
+                Path(project_artifact_root), Path(board_manager_defaults_file),
+                str(project_board_defaults) if project_board_defaults else None,
+                explicit=getattr(args, 'explicit_sdkconfig_defaults', None),
+                cached=cached, state=defaults_cache_state(build_dir, cached),
+            )
+            parsed_board, expected_devices, expected_peripherals, expected_subtypes = (
+                self.sdkconfig_manager.parse_bmgr_defaults_symbols(expand_sdkconfig_defaults(defaults.paths, chip_name))
+            )
+
+            # Every YAML-required capability starts enabled in the generated defaults.
+            required_capabilities = self.sdkconfig_manager.build_bmgr_capability_symbols(
+                device_types=device_types, peripheral_types=peripheral_types, device_subtypes=device_subtypes,
+            )
+            enabled_capabilities = self.sdkconfig_manager.build_bmgr_capability_symbols(
+                device_types=expected_devices, peripheral_types=expected_peripherals, device_subtypes=expected_subtypes,
+            )
+            disabled_capabilities = required_capabilities - enabled_capabilities
+            if disabled_capabilities:
+                symbols = ', '.join(f'CONFIG_{symbol}' for symbol in sorted(disabled_capabilities))
+                self.logger.warning(
+                    f'⚠️  Board defaults disabled capabilities required by the board YAML ({symbols}). '
+                    'This can break compilation of generated code. Use gen_skip: true in the board YAML '
+                    'or amend to omit the affected devices or peripherals.'
+                )
+
+            self.logger.info('   Checking sdkconfig consistency for board-manager symbols...')
+            consistency_result = self.sdkconfig_manager.ensure_sdkconfig_consistency(
+                sdkconfig_path=sdkconfig_path,
+                selected_board=parsed_board or selected_board,
+                device_types=expected_devices,
+                peripheral_types=expected_peripherals,
+                device_subtypes=expected_subtypes,
+                auto_fix=True,
+                project_path=project_root,
+            )
+            if not consistency_result.get('ok', False):
+                self.logger.error('❌ sdkconfig consistency check failed')
+                return False
+            if consistency_result.get('fixed', False):
+                fixed_items = consistency_result.get('fixed_items', [])
+                self.logger.info(f'✅ sdkconfig inconsistencies auto-fixed ({len(fixed_items)} items)')
+                for item in fixed_items:
+                    self.logger.info(f'   - {item}')
+                self.logger.info('   Tip: run "idf.py reconfigure" before build to refresh generated config files')
+        elif skip_sdkconfig_check:
+            self.logger.info('   ⏭️  sdkconfig consistency check skipped by command line option')
 
         # 8. Write board information and setup components/gen_bmgr_codes
         self.logger.info('⚙️  Step 8/8: Writing board information and setting up components...')
@@ -2835,6 +2900,13 @@ idf_component_set_property(${COMPONENT_NAME} WHOLE_ARCHIVE TRUE)
         if not self.setup_gen_bmgr_codes_component(project_artifact_root, board_path, device_dependencies, selected_board):
             self.logger.error('❌ Error: Failed to setup components/gen_bmgr_codes!')
             return False
+
+        if device_artifact_variants is not None:
+            write_device_defines(
+                Path(gen_bmgr_codes_dir) / DEVICE_DEFINES_FILENAME,
+                device_artifact_variants,
+                self.logger,
+            )
 
         self.metadata_generator.report_io_conflict_warnings(self.logger)
 
@@ -3128,10 +3200,12 @@ def resolve_board_name_or_index(
 
     if '/' in board_input:
         source, _, name = board_input.rpartition('/')
+        default_source = registry_component_name(source) if '/' not in source else None
         matches = [
             (idx, info)
             for idx, info in indexed
-            if info.source == source and info.name == name
+            if info.name == name
+            and (info.source == source or (info.source_type == 'component' and info.source == default_source))
         ]
         if not matches:
             return None
@@ -3274,6 +3348,11 @@ Examples:
         action='store_true',
         help='Generate writable board descriptor tables for runtime customization',
     )
+    parser.add_argument(
+        '--gen-defines',
+        action='store_true',
+        help='Generate gen_board_device_defines.h with compile-time device macros',
+    )
 
     args = parser.parse_args()
 
@@ -3398,7 +3477,9 @@ Examples:
             generator.selected_board_info = direct_info
             generator.logger.info(f'ℹ️  Resolved board: {direct_info.name}')
         else:
-            cached_boards = generator.config_generator.scan_board_directories(args.board_customer_path)
+            cached_boards = generator.config_generator.scan_board_directories(
+                args.board_customer_path, use_board_targets=not args.board_name.isdigit(),
+            )
             try:
                 resolved_board = resolve_board_name_or_index(
                     args.board_name, cached_boards, generator, args.board_customer_path

@@ -39,6 +39,8 @@ BMGR 在编译前先将开发板的 YAML 描述解析为一组明确的配置源
      - 生成的板级元数据，例如板名、芯片、版本、描述和厂商。
    * - ``gen_board_device_custom.h``
      - ``type: custom`` 设备的配置 struct 定义，供应用侧 ``init`` / ``deinit`` 使用。
+   * - ``gen_board_device_defines.h``
+     - 可选的 C/C++ 宏，表示设备是否存在及部分设备参数。
    * - ``board_manager.defaults``
      - 当前板配置的 ``sdkconfig`` 默认项，以及对应的设备/外设能力符号。
    * - ``Kconfig.projbuild``
@@ -48,7 +50,11 @@ BMGR 在编译前先将开发板的 YAML 描述解析为一组明确的配置源
    * - ``gen_board_metadata.yaml``
      - 面向工具和排查的统一板级摘要，便于查看当前板有哪些设备、外设、组件依赖和占用 IO。
 
-BMGR 不通过在 ``menuconfig`` 中逐项手动选择设备或外设来组织编译，而是先根据板级 YAML 生成 ``board_manager.defaults``，其中包含的板级能力宏在后续构建过程中生效。执行 ``idf.py`` 命令时，BMGR 将这些配置注入 ``sdkconfig``，驱动 BMGR 的条件编译。
+执行 ``idf.py bmgr -b <board> --gen-defines`` 生成宏头文件。该选项默认关闭，省略此选项重新生成时会移除旧头文件。配置了 ``board_revisions`` 时，BMGR 只为基础配置和所有修订版共有的设备生成存在宏，只为各版本类型和值一致的参数生成参数宏。
+
+宏取值来自生成时解析得到的 YAML 配置。调用 ``esp_board_device_override_config()``、在运行时修改描述符表或添加节点后，宏仍保留生成时的值。
+
+BMGR 根据板级 YAML 生成 ``board_manager.defaults``\ 。当 ``idf.py`` 创建 ``sdkconfig`` 时，ESP-IDF 读取这些默认值，决定哪些开发板设备和外设参与编译。
 
 排查时建议按现象分流：
 
@@ -77,18 +83,17 @@ board_manager.defaults 与 Kconfig.projbuild 的合并与覆盖
 
 构建时，ESP-IDF 读取一组 ``SDKCONFIG_DEFAULTS``\ 。这组文件由 ``SDKCONFIG_DEFAULTS`` 环境变量或 CMake 变量声明。
 
-当工程 ``sdkconfig`` 不存在时，BMGR 通过 ``idf.py`` 的全局回调（global callback）组装 ``SDKCONFIG_DEFAULTS``\ ，后续的编译行为将按列表顺序读取 defaults，\ **靠后的文件优先级更高**\ ：
+当工程没有 ``sdkconfig`` 时，BMGR 为 ``idf.py build``\ 、``idf.py menuconfig`` 和 ``idf.py reconfigure`` 组装默认值文件列表。靠后的文件优先级更高。
 
 1. 工程 ``sdkconfig.defaults``\ （最低）
 2. ``components/gen_bmgr_codes/board_manager.defaults``\ （板级，含 amend）
 3. 环境变量 ``SDKCONFIG_DEFAULTS``
-4. ``-D SDKCONFIG_DEFAULTS``\ （最高）
+4. 工程根目录下的 ``board_manager.defaults.<board_name>``\ （如存在）
+5. 显式指定的 ``-D SDKCONFIG_DEFAULTS``\ （最高）
 
-因此，\ **板级默认值始终高于工程通用** ``sdkconfig.defaults``\ 。工程 defaults 不能覆盖普通板级默认项。如需板级差异化覆盖，请使用 amend（auto-amend 或 ``-a/--amend``）。
+文件后缀须与实际选中的开发板名称完全一致，通过索引或路径选板时也使用该名称。例如，工程根目录下的 ``board_manager.defaults.esp32_s3_korvo_2_3`` 为 ``esp32_s3_korvo_2_3`` 设置应用默认值。如果 ``-D SDKCONFIG_DEFAULTS`` 也列出了同一路径，BMGR 仅按该路径在显式列表中的位置加载一次。
 
-.. warning::
-
-   板级硬件或变体覆盖请使用 amend，不要依赖工程 ``sdkconfig.defaults`` 覆盖开发板配置。工程 ``sdkconfig.defaults`` 适合写与开发板不相关的项目级配置；CI 或临时覆盖请使用环境变量或 ``-D SDKCONFIG_DEFAULTS=``。板级特有的常规 sdkconfig 项（PSRAM、Flash、partition、应用层开关等）请放到板目录下的 ``sdkconfig.defaults.board``，随开发板统一管理。
+已有 ``sdkconfig`` 时，普通构建中的 BMGR 检查只提示配置差异。用 ``idf.py bmgr -b <board>`` 重选同一块板时，BMGR 按上述优先级更新 ``sdkconfig`` 中的选板和设备、外设能力配置，保留其他设置。未传入 ``-D SDKCONFIG_DEFAULTS`` 时，BMGR 会复用当前构建目录中缓存的显式默认值文件列表。
 
 切换开发板时，``idf.py bmgr -b <other_board>`` 会重新生成 ``board_manager.defaults`` 与 ``Kconfig.projbuild``，并备份与清理旧 ``sdkconfig`` 中由上一块开发板写入的能力宏。
 

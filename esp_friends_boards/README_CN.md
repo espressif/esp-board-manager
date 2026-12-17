@@ -11,7 +11,7 @@ ESP Board Manager 的社区、合作伙伴以及非官方售卖板卡定义组�
 ```yaml
 dependencies:
   espressif/esp_friends_boards:
-    version: "^0.6.1"
+    version: "^1.0.0-beta1"
 ```
 
 本组件提供可被 ESP Board Manager 识别和使用的板级配置文件，包括板子信息、外设及设备配置、板级默认 sdkconfig 等。添加本组件后，可通过 ESP Board Manager 的命令查看板子，或是选中板子生成配置代码。
@@ -20,7 +20,8 @@ dependencies:
 
 ## 已知兼容性问题
 
-本组件 `0.6.0` 及更新版本要求配合 `0.7.1` 或更高版本的 `espressif/esp_board_manager` 使用。
+- 本组件 `1.0.0-beta1` 及更新版本已在 `idf_component.yml` 中声明依赖 `espressif/esp_board_manager >= 0.7.1`。
+- 本组件 `0.6.0` 至 `0.6.1` 版本要求配合 `0.7.1` 或更高版本的 `espressif/esp_board_manager` 使用。
 
 ## 支持的板级
 

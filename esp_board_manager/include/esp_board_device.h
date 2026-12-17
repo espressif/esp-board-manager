@@ -29,6 +29,8 @@ typedef int (*esp_board_device_init_func)(void *cfg, int cfg_size, void **device
 
 /**
  * @brief  Function pointer type for device deinitialization
+ *
+ *         Report incomplete cleanup as an error. BMGR never retries this callback.
  */
 typedef int (*esp_board_device_deinit_func)(void *device_handle);
 
@@ -75,9 +77,13 @@ typedef struct esp_board_device_handle {
 /**
  * @brief  Initialize a device by name
  *
- *         This function initializes a device with reference counting support. If the device
- *         is already initialized, it increments the reference count instead of reinitializing
- *         The device is only actually initialized when the reference count reaches 1
+ *         The first call initializes the driver. Later calls add a reference to the same
+ *         instance. Each successful init requires a matching deinit.
+ *         If automatic power-on fails and rollback succeeds, BMGR still attempts driver
+ *         initialization. If the driver starts, later init calls retry power-on until
+ *         it succeeds. After a successful explicit power-off, the next init also
+ *         requests power unless the application restores power first.
+ *
  *         The initializer must roll back resources acquired by a failed call. Applications
  *         do not need to call deinit after an ordinary initialization failure. If the
  *         initializer returns an error with a non-NULL handle, BMGR retains the record,
@@ -91,7 +97,7 @@ typedef struct esp_board_device_handle {
  *       - ESP_BOARD_ERR_DEVICE_INVALID_ARG  If name is NULL
  *       - ESP_BOARD_ERR_DEVICE_NOT_FOUND    If device descriptor or handle not found
  *       - ESP_BOARD_ERR_DEVICE_NO_INIT      If no init function is available
- *       - ESP_ERR_INVALID_STATE             If init left unreleased resources or board prepare requires a restart
+ *       - ESP_ERR_INVALID_STATE             If cleanup or prepare requires a restart, or the reference count is full
  *       - ESP_ERR_INVALID_SIZE              If effective config size differs from the descriptor
  *       - Others                            Error codes from device-specific initialization
  */
@@ -100,8 +106,8 @@ esp_err_t esp_board_device_init(const char *name);
 /**
  * @brief  Get device handle by name
  *
- *         Retrieves the device handle for a given device name. For GPIO devices,
- *         the handle is dereferenced to get the actual pin number
+ *         Borrows the active handle without adding a reference. Lookup failure
+ *         clears the output pointer. Stop using the handle before final release.
  *
  * @param[in]   name           Device name
  * @param[out]  device_handle  Pointer to store the device handle
@@ -109,7 +115,8 @@ esp_err_t esp_board_device_init(const char *name);
  * @return
  *       - ESP_OK                            On success
  *       - ESP_BOARD_ERR_DEVICE_INVALID_ARG  If name or device_handle is NULL
- *       - ESP_BOARD_ERR_DEVICE_NOT_FOUND    If device handle not found
+ *       - ESP_BOARD_ERR_DEVICE_NOT_FOUND    If the device name is unknown
+ *       - ESP_BOARD_ERR_DEVICE_NO_HANDLE    If the device has no active handle
  */
 esp_err_t esp_board_device_get_handle(const char *name, void **device_handle);
 
@@ -257,17 +264,18 @@ esp_err_t esp_board_device_restore_ops(const char *name);
  *         deinitialized when the reference count reaches 0. If the device is not
  *         initialized, this function returns success
  *
- *         A successful instance remains available for another cleanup attempt if
- *         its deinit callback fails. An instance left by failed initialization, or
- *         a failed board prepare with unreleased resources, requires a restart.
+ *         Stop using borrowed handles before the final release. Once cleanup
+ *         starts, any error leaves this instance unavailable until restart.
+ *         BMGR does not restore the reference or call the driver again.
  *
  * @param[in]  name  Device name to deinitialize
  *
  * @return
- *       - ESP_ERR_INVALID_STATE             If initialization or prepare requires a restart
+ *       - ESP_ERR_INVALID_STATE             If cleanup or prepare requires a restart
  *       - ESP_OK                            On success
  *       - ESP_BOARD_ERR_DEVICE_INVALID_ARG  If name is NULL
  *       - ESP_BOARD_ERR_DEVICE_NOT_FOUND    If device handle not found
+ *       - ESP_BOARD_ERR_DEVICE_DEP_IN_USE   If another device still needs it. The reference is unchanged.
  *       - ESP_BOARD_ERR_DEVICE_NO_INIT      If no deinit function is available
  *       - Others                            Error codes from device-specific deinitialization
  */
@@ -331,11 +339,12 @@ esp_err_t esp_board_device_init_all(void);
 /**
  * @brief  Deinitialize all devices
  *
- *         Iterates through all device handles and deinitializes each device
- *         Continues deinitializing even if some devices fail, but logs errors
+ *         Releases devices in dependency order, including manually initialized
+ *         devices. Independent devices are still processed after an error.
  *
  * @return
- *       - ESP_OK  On success (always returns ESP_OK, errors are logged)
+ *       - ESP_OK  All devices were released
+ *       - Others  A cleanup error or ESP_FAIL if resources remain
  */
 esp_err_t esp_board_device_deinit_all(void);
 
@@ -359,7 +368,9 @@ const esp_board_device_handle_t *esp_board_device_find_by_handle(void *device_ha
  *         This function controls the power state for a device using its associated
  *         power control device. If the device has a power_ctrl_device configured,
  *         this function will call the power control function to enable or disable
- *         power for the device.
+ *         power for the device. This does not change the consumer's reference count.
+ *         After a successful power-off, the next init of this device requests power
+ *         again. The application must coordinate explicit switching of shared rails.
  *
  * @param[in]  name      Device name to control power for
  * @param[in]  power_on  True to enable power, false to disable power

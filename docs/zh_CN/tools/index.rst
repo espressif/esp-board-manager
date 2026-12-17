@@ -3,7 +3,7 @@
 
 :link_to_translation:`en:[English]`
 
-工具集介绍 BMGR 周边的辅助工具：何时使用命令行、何时借助 AI 助手按既定步骤辅助板级适配。具体板级字段仍以"创建开发板指南"和"参考手册"为准。
+BMGR 提供命令行工具和网页配置工具。AI 助手可通过 MCP 查询板级配置资料，并使用 Skill 辅助开发板适配。板级字段定义见\ :doc:`/create-board/index`\ 和\ :doc:`/references/index`\ 。
 
 .. toctree::
    :maxdepth: 1

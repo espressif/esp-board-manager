@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include <stdint.h>
 #include "esp_idf_version.h"
 #include "esp_lcd_types.h"
 #include "esp_lcd_panel_io.h"
@@ -206,7 +207,12 @@ struct dev_display_lcd_config {
         dev_display_lcd_i80_sub_config_t  i80;
 #endif  /* CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUB_I80_SUPPORT */
     } sub_cfg;
-    dev_display_lcd_frame_format_t frame_format;  /*!< Stable frame format derived from the LCD configuration. */
+    dev_display_lcd_frame_format_t  frame_format;  /*!< Stable frame format derived from the LCD configuration. */
+    uint16_t                        area_align_x;  /*!< Pixel multiple for the refresh window's X origin and width. Defaults to 1. */
+    uint16_t                        area_align_y;  /*!< Pixel multiple for the refresh window's Y origin and height. Defaults to 1. */
+    int                             te_gpio_num;   /*!< GPIO wired to the panel TE output, or -1 if absent. Synchronization is application-controlled. */
+    uint16_t                        x_gap;         /*!< X offset in pixels after axis swapping. Defaults to 0. */
+    uint16_t                        y_gap;         /*!< Y offset in pixels after axis swapping. Defaults to 0. */
 };
 
 /**

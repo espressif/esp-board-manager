@@ -34,6 +34,9 @@ int dev_button_init(void *cfg, int cfg_size, void **device_handle)
     ret = entry_desc->init_func((void *)config, cfg_size, (void **)&handle);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to initialize sub device: %s", config->sub_type);
+        if (handle != NULL) {
+            *device_handle = handle;
+        }
         return -1;
     }
 
@@ -68,7 +71,8 @@ int dev_button_deinit(void *device_handle)
             ESP_LOGI(TAG, "Sub device '%s' deinitialized successfully", cfg->sub_type);
         }
     } else {
-        ESP_LOGW(TAG, "No custom deinit function found for sub type '%s'", cfg->sub_type);
+        ESP_LOGE(TAG, "No custom deinit function found for sub type '%s'", cfg->sub_type);
+        return -1;
     }
     return ret;
 }

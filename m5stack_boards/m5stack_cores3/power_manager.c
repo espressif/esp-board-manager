@@ -9,11 +9,16 @@
 #include "esp_log.h"
 #include "esp_err.h"
 #include "driver/i2c_master.h"
+#include "sdkconfig.h"
 #include "esp_board_device.h"
 #include "esp_board_periph.h"
 #include "gen_board_device_custom.h"
 #include "esp_io_expander.h"
 #include "dev_power_ctrl.h"
+
+#ifdef CONFIG_ESP_BOARD_DEV_GPIO_EXPANDER_SUPPORT
+#include "dev_gpio_expander.h"
+#endif  /* CONFIG_ESP_BOARD_DEV_GPIO_EXPANDER_SUPPORT */
 
 static const char *TAG = "CORES3_POWER_CTRL";
 
@@ -49,17 +54,24 @@ static esp_err_t cores3_axp2101_set_voltage(i2c_master_dev_handle_t pm_handle, u
 
 static esp_err_t cores3_power_ctrl_enable(i2c_master_dev_handle_t pm_handle, cores3_power_ctrl_feature_t feature)
 {
-    esp_err_t err = ESP_OK;
     uint8_t data[2];
-    esp_io_expander_handle_t *gpio_exp_aw9523 = NULL;
-    err = esp_board_device_get_handle("gpio_expander", (void **)&gpio_exp_aw9523);
-    if (err != ESP_OK || gpio_exp_aw9523 == NULL || *gpio_exp_aw9523 == NULL) {
+    void *device_handle = NULL;
+    esp_err_t err = esp_board_device_get_handle("gpio_expander", &device_handle);
+    if (err != ESP_OK || device_handle == NULL) {
         return err != ESP_OK ? err : ESP_ERR_INVALID_STATE;
+    }
+#if defined(DEV_GPIO_EXPANDER_HAS_TYPED_HANDLE)
+    esp_io_expander_handle_t gpio_exp_aw9523 = ((const dev_gpio_expander_handles_t *)device_handle)->expander_handle;
+#else
+    esp_io_expander_handle_t gpio_exp_aw9523 = *(const esp_io_expander_handle_t *)device_handle;
+#endif  /* defined(DEV_GPIO_EXPANDER_HAS_TYPED_HANDLE) */
+    if (gpio_exp_aw9523 == NULL) {
+        return ESP_ERR_INVALID_STATE;
     }
     switch (feature) {
         case CORES3_POWER_CTRL_FEATURE_LCD:
             /* Enable LCD */
-            err = esp_io_expander_set_level(*gpio_exp_aw9523, (1 << 9), 1);
+            err = esp_io_expander_set_level(gpio_exp_aw9523, (1 << 9), 1);
             if (err != ESP_OK) {
                 return err;
             }
@@ -80,7 +92,7 @@ static esp_err_t cores3_power_ctrl_enable(i2c_master_dev_handle_t pm_handle, cor
             break;
         case CORES3_POWER_CTRL_FEATURE_TOUCH:
             /* Enable Touch */
-            err = esp_io_expander_set_level(*gpio_exp_aw9523, (1 << 0), 1);
+            err = esp_io_expander_set_level(gpio_exp_aw9523, (1 << 0), 1);
             break;
         case CORES3_POWER_CTRL_FEATURE_SPEAKER:
             /* AXP ALDO1 voltage / PA PVDD / 1V8 */
@@ -104,7 +116,7 @@ static esp_err_t cores3_power_ctrl_enable(i2c_master_dev_handle_t pm_handle, cor
             if (err != ESP_OK) {
                 return err;
             }
-            err = esp_io_expander_set_level(*gpio_exp_aw9523, (1 << 2), 1);
+            err = esp_io_expander_set_level(gpio_exp_aw9523, (1 << 2), 1);
             break;
         case CORES3_POWER_CTRL_FEATURE_SD:
             /* AXP ALDO4 voltage / SD Card / 3V3 */
@@ -115,10 +127,10 @@ static esp_err_t cores3_power_ctrl_enable(i2c_master_dev_handle_t pm_handle, cor
                 return err;
             }
             /* Enable SD */
-            err = esp_io_expander_set_level(*gpio_exp_aw9523, (1 << 4), 1);
+            err = esp_io_expander_set_level(gpio_exp_aw9523, (1 << 4), 1);
             break;
         case CORES3_POWER_CTRL_FEATURE_CAMERA:
-            err = esp_io_expander_set_level(*gpio_exp_aw9523, (1 << 8), 1);
+            err = esp_io_expander_set_level(gpio_exp_aw9523, (1 << 8), 1);
             if (err != ESP_OK) {
                 return err;
             }

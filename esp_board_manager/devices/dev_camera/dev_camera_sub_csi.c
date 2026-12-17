@@ -148,21 +148,30 @@ int dev_camera_sub_csi_deinit(void *device_handle)
         return -1;
     }
 
+    esp_err_t err;
     if (priv_handle->xclk_handle) {
-        esp_cam_sensor_xclk_stop(priv_handle->xclk_handle);
-        esp_cam_sensor_xclk_free(priv_handle->xclk_handle);
+        err = esp_cam_sensor_xclk_stop(priv_handle->xclk_handle);
+        ret = ret != ESP_OK ? ret : err;
+        err = esp_cam_sensor_xclk_free(priv_handle->xclk_handle);
+        ret = ret != ESP_OK ? ret : err;
     }
 
     dev_camera_config_t *cfg = NULL;
-    esp_board_device_get_config_by_handle(handle, (void **)&cfg);
+    err = esp_board_device_get_config_by_handle(handle, (void **)&cfg);
+    if (err == ESP_OK && cfg == NULL) {
+        err = ESP_ERR_INVALID_STATE;
+    }
+    ret = ret != ESP_OK ? ret : err;
     if (cfg) {
-        esp_board_periph_unref_handle(cfg->sub_cfg.csi.i2c_name);
+        err = esp_board_periph_unref_handle(cfg->sub_cfg.csi.i2c_name);
+        ret = ret != ESP_OK ? ret : err;
         if (cfg->sub_cfg.csi.ldo_name && strlen(cfg->sub_cfg.csi.ldo_name) > 0) {
-            esp_board_periph_unref_handle(cfg->sub_cfg.csi.ldo_name);
+            err = esp_board_periph_unref_handle(cfg->sub_cfg.csi.ldo_name);
+            ret = ret != ESP_OK ? ret : err;
         }
     }
     free(priv_handle);
-    return 0;
+    return ret;
 }
 
 ESP_BOARD_SUBTYPE_ENTRY_IMPLEMENT(camera, csi, dev_camera_sub_csi_init, dev_camera_sub_csi_deinit);

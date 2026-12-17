@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
 # SPDX-License-Identifier: LicenseRef-Espressif-Modified-MIT
 
+import os
 import sys
 from pathlib import Path
 
@@ -227,6 +228,90 @@ def test_list_filter_ignores_disambiguation_suffix():
 class _Gen:
     def __init__(self, config_generator):
         self.config_generator = config_generator
+
+
+@pytest.mark.parametrize('dependency', ['esp_boards', 'espressif/esp_boards'])
+def test_main_override_replaces_managed_board_and_auto_amend_sources(tmp_path, dependency):
+    project = tmp_path / 'project'
+    main = project / 'main'
+    main.mkdir(parents=True)
+    (main / 'idf_component.yml').write_text(
+        f'dependencies:\n  {dependency}:\n    override_path: ../../checkout/esp_boards\n',
+        encoding='utf-8',
+    )
+    managed = project / 'managed_components' / 'espressif__esp_boards'
+    other = managed.parent / 'vendor__esp_boards'
+    override = tmp_path / 'checkout' / 'esp_boards'
+    customer = tmp_path / 'customer_boards'
+    for root in (managed, other, override, customer):
+        _write_board(root / 'my_board')
+        overlay = root / 'overlays' / 'my_board'
+        overlay.mkdir(parents=True)
+        (overlay / 'board_amend.yaml').write_text('amend: []\n', encoding='utf-8')
+    _write_board(managed / 'cached_only_board')
+    config = ConfigGenerator(tmp_path / 'bmgr', project_dir=str(project))
+
+    boards = config.scan_board_directories(str(customer))
+
+    assert [(info.source, info.name) for info in boards.values()] == [
+        ('vendor/esp_boards', 'my_board'),
+        ('espressif/esp_boards', 'my_board'),
+        ('customer_boards', 'my_board'),
+    ]
+    for source in ('esp_boards', 'espressif/esp_boards'):
+        assert resolve_board_name_or_index(f'{source}/my_board', boards, _Gen(config)).path == str(
+            (override / 'my_board').resolve(),
+        )
+    assert resolve_board_name_or_index('vendor/esp_boards/my_board', boards, _Gen(config)).path == str(
+        (other / 'my_board').resolve(),
+    )
+    assert select_last_named_board(boards, 'my_board').path == str((customer / 'my_board').resolve())
+    assert [entry.path for entry in config.scan_auto_amend_directories('my_board', str(customer))] == [
+        str((root / 'overlays' / 'my_board').resolve()) for root in (other, override, customer)
+    ]
+
+    # An explicit -c can still access directories from the replaced component.
+    explicit = config.scan_board_directories(str(managed))
+    stale_board = explicit[str((managed / 'cached_only_board').resolve())]
+    assert stale_board.source_type == 'customer'
+
+
+def test_named_selection_resolves_override_and_cache_per_board_target(tmp_path, monkeypatch):
+    pytest.importorskip('idf_component_tools.manifest.models')
+    monkeypatch.delenv('IDF_TARGET', raising=False)
+    monkeypatch.delenv('ESP_BMGR_BOOTSTRAP_TARGET', raising=False)
+
+    project = tmp_path / 'project'
+    main = project / 'main'
+    main.mkdir(parents=True)
+    (project / 'sdkconfig').write_text('CONFIG_IDF_TARGET="esp32s3"\n', encoding='utf-8')
+    (main / 'idf_component.yml').write_text(
+        'dependencies:\n  esp_boards:\n    override_path: ../local_boards\n'
+        '    rules:\n      - if: target == esp32c3\n',
+        encoding='utf-8',
+    )
+    local = project / 'local_boards'
+    managed = project / 'managed_components' / 'espressif__esp_boards'
+    local_c3 = local / 'c3_board'
+    cache_c3 = managed / 'c3_board'
+    cache_s3 = managed / 's3_board'
+    for root in (local, managed):
+        _write_board(root / 'c3_board', 'esp32c3')
+        _write_board(root / 's3_board', 'esp32s3')
+
+    config = ConfigGenerator(tmp_path / 'bmgr', project_dir=str(project))
+    listed = config.scan_board_directories()
+    assert set(listed) == {str(cache_c3), str(cache_s3)}
+
+    candidates = config.scan_board_directories(use_board_targets=True)
+    assert set(candidates) == {str(local_c3), str(cache_s3)}
+    assert resolve_board_name_or_index('espressif/esp_boards/c3_board', candidates, _Gen(config)).path == str(local_c3)
+    assert resolve_board_name_or_index('espressif/esp_boards/s3_board', candidates, _Gen(config)).path == str(cache_s3)
+    assert 'IDF_TARGET' not in os.environ
+
+    assert config.scan_board_directories(use_board_targets=True, idf_target='esp32s3') == listed
+    monkeypatch.setenv('IDF_TARGET', 'esp32s3')
+    assert config.scan_board_directories(use_board_targets=True, idf_target='esp32c3') == listed
 
 
 def test_resolve_plain_name_picks_last_scanned_record(tmp_path):

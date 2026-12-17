@@ -12,6 +12,7 @@
 #include "esp_log.h"
 #include "esp_err.h"
 #include "esp_check.h"
+#include "sdkconfig.h"
 #include "esp_board_manager_includes.h"
 #if __has_include(<esp_lcd_ili9341.h>)
 #define HAS_ILI9341  1
@@ -65,24 +66,31 @@ __attribute__((weak)) esp_err_t lcd_panel_factory_entry_t(esp_lcd_panel_io_handl
         return ret;
     }
 
-    esp_io_expander_handle_t *io_expander = NULL;
-    ret = esp_board_device_get_handle("gpio_expander", (void **)&io_expander);
+    void *device_handle = NULL;
+    ret = esp_board_device_get_handle("gpio_expander", &device_handle);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to get io_expander device handle: %s", esp_err_to_name(ret));
         return ESP_FAIL;
     }
+    ESP_RETURN_ON_FALSE(device_handle != NULL, ESP_ERR_INVALID_STATE, TAG, "Missing IO expander device handle");
+#if defined(DEV_GPIO_EXPANDER_HAS_TYPED_HANDLE)
+    esp_io_expander_handle_t io_expander = ((const dev_gpio_expander_handles_t *)device_handle)->expander_handle;
+#else
+    esp_io_expander_handle_t io_expander = *(const esp_io_expander_handle_t *)device_handle;
+#endif  /* defined(DEV_GPIO_EXPANDER_HAS_TYPED_HANDLE) */
+    ESP_RETURN_ON_FALSE(io_expander != NULL, ESP_ERR_INVALID_STATE, TAG, "Missing IO expander driver handle");
 
     // LCD reset is routed through the IO expander, not a native GPIO.
-    ESP_RETURN_ON_ERROR(esp_io_expander_set_level(*io_expander, LCD_RST_GPIO, 0), TAG, "Set LCD reset low failed");
+    ESP_RETURN_ON_ERROR(esp_io_expander_set_level(io_expander, LCD_RST_GPIO, 0), TAG, "Set LCD reset low failed");
     vTaskDelay(pdMS_TO_TICKS(100));
-    ESP_RETURN_ON_ERROR(esp_io_expander_set_level(*io_expander, LCD_RST_GPIO, 1), TAG, "Set LCD reset high failed");
+    ESP_RETURN_ON_ERROR(esp_io_expander_set_level(io_expander, LCD_RST_GPIO, 1), TAG, "Set LCD reset high failed");
     vTaskDelay(pdMS_TO_TICKS(200));
 
-    ESP_RETURN_ON_ERROR(esp_io_expander_set_level(*io_expander, LCD_CTRL_GPIO, 1), TAG, "Set IO expander pin level failed");
+    ESP_RETURN_ON_ERROR(esp_io_expander_set_level(io_expander, LCD_CTRL_GPIO, 1), TAG, "Set IO expander pin level failed");
     vTaskDelay(pdMS_TO_TICKS(10));
-    ESP_RETURN_ON_ERROR(esp_io_expander_set_level(*io_expander, LCD_CS_GPIO, 1), TAG, "Set IO expander pin level failed");
+    ESP_RETURN_ON_ERROR(esp_io_expander_set_level(io_expander, LCD_CS_GPIO, 1), TAG, "Set IO expander pin level failed");
     vTaskDelay(pdMS_TO_TICKS(10));
-    ESP_RETURN_ON_ERROR(esp_io_expander_set_level(*io_expander, LCD_CS_GPIO, 0), TAG, "Set IO expander pin level failed");
+    ESP_RETURN_ON_ERROR(esp_io_expander_set_level(io_expander, LCD_CS_GPIO, 0), TAG, "Set IO expander pin level failed");
 
     return ESP_OK;
 }

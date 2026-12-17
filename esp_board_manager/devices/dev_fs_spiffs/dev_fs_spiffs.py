@@ -69,3 +69,7 @@ def parse(name: str, config: dict, peripherals_dict=None) -> dict:
         }
     }
     return result
+
+
+def get_defines(name: str, parse_result: dict) -> dict:
+    return {'BASE_PATH': parse_result['struct_init']['base_path']}

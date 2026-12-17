@@ -5,8 +5,9 @@
  * See LICENSE file for details.
  */
 
-#include <stdlib.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "esp_log.h"
 #include "esp_board_manager.h"
@@ -123,28 +124,121 @@ static void resolve_effective_ops(const char *name, const esp_board_device_handl
     *out_deinit = handle ? handle->deinit : NULL;
 }
 
-static esp_err_t check_active_device_dependents(const char *name)
+static size_t count_active_device_dependents(const char *name)
 {
-    esp_board_device_handle_t *check_h = g_esp_board_device_handles;
-
-    while (check_h) {
-        if (check_h->device_handle) {
-            const esp_board_device_desc_t *check_d = esp_board_find_device_desc(check_h->name);
-            if (check_d) {
-                if (check_d->power_ctrl_device && strcmp(check_d->power_ctrl_device, name) == 0) {
-                    return ESP_BOARD_ERR_DEVICE_DEP_IN_USE;
-                }
-                for (int i = 0; i < check_d->depends_on_num; i++) {
-                    if (strcmp(check_d->depends_on[i], name) == 0) {
-                        ESP_LOGE(TAG, "Cannot deinit %s, it is in use by %s", name, check_d->name);
-                        return ESP_BOARD_ERR_DEVICE_DEP_IN_USE;
-                    }
-                }
+    size_t dep_refs = 0;
+    for (const esp_board_device_desc_t *desc = g_esp_board_devices; desc && desc->name; desc = desc->next) {
+        bool supply = desc->power_ctrl_device && strcmp(desc->power_ctrl_device, name) == 0;
+        size_t dep_count = 0;
+        for (int i = 0; i < desc->depends_on_num; i++) {
+            if (strcmp(desc->depends_on[i], name) == 0) {
+                dep_count++;
             }
         }
-        check_h = check_h->next;
+        if (!supply && dep_count == 0) {
+            continue;
+        }
+#if CONFIG_ESP_BOARD_DEV_POWER_CTRL_SUPPORT
+        bool holds_supply = supply && esp_board_runtime_get_power_state(desc->name) != ESP_BOARD_POWER_UNBOUND;
+#else
+        bool holds_supply = false;
+#endif  /* CONFIG_ESP_BOARD_DEV_POWER_CTRL_SUPPORT */
+        /* A failed driver retains all dependencies. A failure while releasing
+         * dependencies leaves only the supply held by this consumer. */
+        esp_board_cleanup_failure_t failure = esp_board_runtime_get_failure(desc->name);
+        if (failure == ESP_BOARD_CLEANUP_OK) {
+            esp_board_device_handle_t *consumer = esp_board_find_device_handle(desc->name);
+            if (consumer && consumer->ref_count > 0 && consumer->device_handle) {
+                dep_refs += dep_count > 0 ? dep_count : (holds_supply ? 1 : 0);
+            }
+            continue;
+        }
+        if (failure == ESP_BOARD_DRIVER_CLEANUP_FAILED && dep_count > 0) {
+            dep_refs += dep_count;
+        } else if (holds_supply) {
+            dep_refs++;
+        }
+    }
+    return dep_refs;
+}
+
+static esp_err_t check_active_device_dependents(const char *name)
+{
+    esp_board_device_handle_t *target = esp_board_find_device_handle(name);
+    if (target == NULL) {
+        return ESP_OK;
+    }
+    size_t dep_refs = count_active_device_dependents(name);
+    if (dep_refs > 0 && target->ref_count <= dep_refs) {
+        return ESP_BOARD_ERR_DEVICE_DEP_IN_USE;
     }
     return ESP_OK;
+}
+
+static esp_err_t control_device_power(const char *name, bool power_on, bool acquire);
+
+static bool owns_separate_power_ref(const esp_board_device_desc_t *desc)
+{
+    if (!desc->power_ctrl_device || esp_board_runtime_get_power_state(desc->name) == ESP_BOARD_POWER_UNBOUND) {
+        return false;
+    }
+    for (int i = 0; i < desc->depends_on_num; i++) {
+        if (strcmp(desc->depends_on[i], desc->power_ctrl_device) == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static esp_err_t release_power_ctrl(const esp_board_device_desc_t *desc, bool acquired)
+{
+    if (!acquired) {
+        return ESP_OK;
+    }
+    esp_err_t ret = esp_board_device_deinit_internal(desc->power_ctrl_device, true);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to release power control device %s of %s", desc->power_ctrl_device, desc->name);
+    }
+    return ret;
+}
+
+static esp_err_t finish_device_cleanup(const esp_board_device_desc_t *desc, int count, bool separate_power_ref)
+{
+    /* Keep the supply available while the remaining dependencies clean up. */
+    bool release_controller = separate_power_ref;
+    esp_err_t result = ESP_OK;
+    for (int i = 0; i < count; i++) {
+#if CONFIG_ESP_BOARD_DEV_POWER_CTRL_SUPPORT
+        if (!release_controller && desc->power_ctrl_device && strcmp(desc->depends_on[i], desc->power_ctrl_device) == 0) {
+            release_controller = true;
+            continue;
+        }
+#endif  /* CONFIG_ESP_BOARD_DEV_POWER_CTRL_SUPPORT */
+        esp_err_t ret = esp_board_device_deinit_internal(desc->depends_on[i], true);
+        if (ret != ESP_OK) {
+            ESP_LOGW(TAG, "Failed to release dependency %s of %s", desc->depends_on[i], desc->name);
+            if (result == ESP_OK) {
+                result = ret;
+            }
+        }
+    }
+    if (result == ESP_OK) {
+        result = release_power_ctrl(desc, release_controller);
+    }
+    if (result != ESP_OK) {
+        esp_board_runtime_mark_failed(desc->name, ESP_BOARD_DEPENDENCY_CLEANUP_FAILED);
+        return result;
+    }
+    return esp_board_runtime_set_initialized(desc->name, false);
+}
+
+static esp_err_t power_on_for_device_init(const esp_board_device_desc_t *desc, bool acquire)
+{
+    esp_err_t ret = control_device_power(desc->name, true, acquire);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to power on device: %s via power control device: %s", desc->name, desc->power_ctrl_device);
+    }
+    return ret;
 }
 
 esp_err_t esp_board_device_init(const char *name)
@@ -161,129 +255,104 @@ esp_err_t esp_board_device_init(const char *name)
     esp_board_device_handle_t *handle = esp_board_find_device_handle(name);
     ESP_BOARD_RETURN_ON_DEVICE_NOT_FOUND(handle, name, TAG, "Device handle %s not found", name);
 
-    if (handle->device_handle != NULL && handle->ref_count == 0) {
-        ESP_LOGE(TAG, "Device %s init left unreleased resources; restart required", name);
+    /* Existing reference fast path; concurrent init/deinit of this device is not supported. */
+    if (handle->ref_count == UINT8_MAX) {
+        ESP_LOGE(TAG, "Device %s reference count limit reached", name);
         return ESP_ERR_INVALID_STATE;
     }
-
-    /* Power on device if power control device is specified */
-    if (desc->power_ctrl_device) {
-        ret = esp_board_device_power_ctrl(name, true);
-        if (ret != ESP_OK) {
-            ESP_LOGW(TAG, "Failed to power on device: %s via power control device: %s", name, desc->power_ctrl_device);
-        }
-    }
-
-    /* Existing reference fast path; concurrent init/deinit of this device is not supported. */
     if (handle->ref_count > 0) {
+        esp_board_runtime_power_state_t state = desc->power_ctrl_device ? esp_board_runtime_get_power_state(name) : ESP_BOARD_POWER_UNBOUND;
+        if (desc->power_ctrl_device && state != ESP_BOARD_POWER_ON &&
+            esp_board_runtime_get_failure(desc->power_ctrl_device)) {
+            return ESP_ERR_INVALID_STATE;
+        }
         handle->ref_count++;
+        if (desc->power_ctrl_device && state != ESP_BOARD_POWER_ON) {
+            if (power_on_for_device_init(desc, state == ESP_BOARD_POWER_UNBOUND) == ESP_OK) {
+                esp_board_runtime_set_power_state(name, ESP_BOARD_POWER_ON);
+            } else if (esp_board_runtime_get_failure(desc->power_ctrl_device)) {
+                if (handle->ref_count > 1) {
+                    handle->ref_count--;
+                } else if (handle->ref_count == 1) {
+                    (void)esp_board_device_deinit_internal(name, false);
+                }
+                return ESP_ERR_INVALID_STATE;
+            }
+        }
         ESP_LOGI(TAG, "Device %s already initialized, ref_count: %d", name, handle->ref_count);
         return ESP_OK;
     }
 
+    /* Reserve the record before acquiring dependencies. Even if rollback fails,
+     * recording the failure must not require a new allocation. */
     esp_board_device_init_func init_fn = NULL;
     esp_board_device_deinit_func deinit_fn = NULL;
+    void *cfg = NULL;
+    uint16_t cfg_size = 0;
     ret = esp_board_runtime_lock();
     ESP_BOARD_RETURN_ON_ERROR(ret, TAG, "Failed to lock runtime for device init: %s", name);
+    if (esp_board_runtime_is_initialized_unlocked(name)) {
+        esp_board_runtime_unlock();
+        return ESP_ERR_INVALID_STATE;
+    }
     resolve_effective_ops(name, handle, &init_fn, &deinit_fn);
+    resolve_effective_config(name, desc, &cfg, &cfg_size);
+    if (!init_fn) {
+        esp_board_runtime_unlock();
+        ESP_LOGE(TAG, "No init function for device: %s", name);
+        return ESP_BOARD_ERR_DEVICE_NO_INIT;
+    }
+    if (cfg != NULL && cfg_size != desc->cfg_size) {
+        esp_board_runtime_unlock();
+        ESP_LOGE(TAG, "Device %s effective config size %u does not match descriptor size %u", name, cfg_size, desc->cfg_size);
+        return ESP_ERR_INVALID_SIZE;
+    }
+    ret = esp_board_runtime_set_initialized_unlocked(name, true);
     esp_board_runtime_unlock();
-    ESP_BOARD_RETURN_ON_FALSE(init_fn, ESP_BOARD_ERR_DEVICE_NO_INIT, TAG,
-                              "No init function for device: %s", name);
+    ESP_BOARD_RETURN_ON_ERROR(ret, TAG, "Failed to mark device initialized: %s", name);
 
-    /* First-time initialization: initialize dependencies first (no runtime lock held) */
+    ret = esp_board_runtime_set_bound_deinit(name, (void *)deinit_fn);
+    if (ret != ESP_OK) {
+        (void)esp_board_runtime_set_initialized(name, false);
+        return ret;
+    }
+
+    bool power_ctrl_acquired = false;
+    if (desc->power_ctrl_device && power_on_for_device_init(desc, true) == ESP_OK) {
+        power_ctrl_acquired = true;
+        esp_board_runtime_set_power_state(name, ESP_BOARD_POWER_ON);
+    } else if (desc->power_ctrl_device && esp_board_runtime_get_failure(desc->power_ctrl_device)) {
+        (void)esp_board_runtime_set_initialized(name, false);
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    /* Dependencies own their references until rollback or final deinit. */
     for (int i = 0; i < desc->depends_on_num; i++) {
+        bool controller = desc->power_ctrl_device && strcmp(desc->depends_on[i], desc->power_ctrl_device) == 0;
+        if (controller && power_ctrl_acquired) {
+            /* Transfer the reference to depends_on instead of acquiring it twice. */
+            power_ctrl_acquired = false;
+            continue;
+        }
         ret = esp_board_device_init(desc->depends_on[i]);
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Failed to init dependency %s for device %s", desc->depends_on[i], name);
-            for (int j = 0; j < i; j++) {
-                esp_board_device_deinit_internal(desc->depends_on[j], true);
-            }
+            (void)finish_device_cleanup(desc, i, power_ctrl_acquired);
             return ret;
         }
-    }
-
-    ret = esp_board_runtime_lock();
-    if (ret != ESP_OK) {
-        for (int i = 0; i < desc->depends_on_num; i++) {
-            esp_board_device_deinit_internal(desc->depends_on[i], true);
+        if (controller) {
+            /* The dependency was acquired even though automatic power-on failed. */
+            esp_board_runtime_set_power_state(name, ESP_BOARD_POWER_OFF);
         }
-        return ret;
-    }
-
-    if (handle->ref_count > 0) {
-        handle->ref_count++;
-        esp_board_runtime_unlock();
-        ESP_LOGI(TAG, "Device %s already initialized, ref_count: %d", name, handle->ref_count);
-        return ESP_OK;
-    }
-    if (esp_board_runtime_is_initialized_unlocked(name)) {
-        esp_board_runtime_unlock();
-        for (int i = 0; i < desc->depends_on_num; i++) {
-            esp_board_device_deinit_internal(desc->depends_on[i], true);
-        }
-        return ESP_ERR_INVALID_STATE;
-    }
-
-    void *cfg = NULL;
-    uint16_t cfg_size = 0;
-    init_fn = NULL;
-    deinit_fn = NULL;
-    resolve_effective_ops(name, handle, &init_fn, &deinit_fn);
-    resolve_effective_config(name, desc, &cfg, &cfg_size);
-    if (cfg != NULL && cfg_size != desc->cfg_size) {
-        esp_board_runtime_unlock();
-        for (int i = 0; i < desc->depends_on_num; i++) {
-            esp_board_device_deinit_internal(desc->depends_on[i], true);
-        }
-        ESP_LOGE(TAG, "Device %s effective config size %u does not match descriptor size %u",
-                 name, cfg_size, desc->cfg_size);
-        return ESP_ERR_INVALID_SIZE;
-    }
-    if (init_fn == NULL) {
-        esp_board_runtime_unlock();
-        for (int i = 0; i < desc->depends_on_num; i++) {
-            esp_board_device_deinit_internal(desc->depends_on[i], true);
-        }
-        return ESP_BOARD_ERR_DEVICE_NO_INIT;
-    }
-
-    /**
-     * Mark initialized under the same mutex as override/restore before calling the
-     * driver, so another task cannot free the config pointer we just resolved.
-     * Do not hold the mutex across driver init.
-     */
-    ret = esp_board_runtime_set_initialized_unlocked(name, true);
-    if (ret != ESP_OK) {
-        esp_board_runtime_unlock();
-        ESP_LOGE(TAG, "Failed to mark device initialized: %s", name);
-        for (int i = 0; i < desc->depends_on_num; i++) {
-            esp_board_device_deinit_internal(desc->depends_on[i], true);
-        }
-        return ret;
-    }
-    esp_board_runtime_unlock();
-
-    /* Capture the matching cleanup before init; never publish an unbound instance. */
-    ret = esp_board_runtime_set_bound_deinit(name, (void *)deinit_fn);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to snapshot deinit for device: %s", name);
-        (void)esp_board_runtime_set_initialized(name, false);
-        for (int i = 0; i < desc->depends_on_num; i++) {
-            esp_board_device_deinit_internal(desc->depends_on[i], true);
-        }
-        return ret;
     }
 
     ret = init_fn(cfg, (int)cfg_size, &handle->device_handle);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to init device: %s", name);
         if (handle->device_handle == NULL) {
-            (void)esp_board_runtime_set_initialized(name, false);
-            for (int i = 0; i < desc->depends_on_num; i++) {
-                esp_board_device_deinit_internal(desc->depends_on[i], true);
-            }
+            (void)finish_device_cleanup(desc, desc->depends_on_num, owns_separate_power_ref(desc));
         } else {
-            ESP_LOGW(TAG, "Device %s init left unreleased resources; restart required", name);
+            esp_board_runtime_mark_failed(name, ESP_BOARD_DRIVER_CLEANUP_FAILED);
         }
         return ret;
     }
@@ -296,6 +365,7 @@ esp_err_t esp_board_device_init(const char *name)
 esp_err_t esp_board_device_get_handle(const char *name, void **device_handle)
 {
     ESP_BOARD_RETURN_ON_FALSE(name && device_handle, ESP_BOARD_ERR_DEVICE_INVALID_ARG, TAG, "Invalid args");
+    *device_handle = NULL;
     esp_err_t prepare_ret = ensure_board_prepared();
     ESP_BOARD_RETURN_ON_ERROR(prepare_ret, TAG, "Board prepare failed before device handle lookup");
 
@@ -468,72 +538,36 @@ static esp_err_t esp_board_device_deinit_internal(const char *name, bool ignore_
     /* Find device handle */
     esp_board_device_handle_t *handle = esp_board_find_device_handle(name);
     ESP_BOARD_RETURN_ON_DEVICE_NOT_FOUND(handle, name, TAG, "Device handle %s not found", name);
-    if (!handle->device_handle && handle->ref_count == 0) {
-        ESP_LOGD(TAG, "Device %s not initialized or already deinitialized", name);
-        return ESP_OK;
+    if (handle->ref_count == 0) {
+        return esp_board_runtime_is_initialized(name) ? ESP_ERR_INVALID_STATE : ESP_OK;
     }
-
     if (!ignore_dep_check) {
         esp_err_t ret = check_active_device_dependents(name);
         if (ret != ESP_OK) {
             return ret;
         }
     }
-
-    if (handle->ref_count == 0) {
-        ESP_LOGE(TAG, "Device %s init left unreleased resources; restart required", name);
-        return ESP_ERR_INVALID_STATE;
+    if (handle->ref_count > 1) {
+        handle->ref_count--;
+        return ESP_OK;
     }
 
-    uint8_t old_ref_count = handle->ref_count;
+    esp_board_device_deinit_func bound_deinit =
+        (esp_board_device_deinit_func)esp_board_runtime_get_bound_deinit(name);
+    ESP_BOARD_RETURN_ON_FALSE(bound_deinit, ESP_BOARD_ERR_DEVICE_NO_INIT, TAG, "No deinit function for device: %s", name);
+    const esp_board_device_desc_t *desc = esp_board_find_device_desc(name);
+    ESP_BOARD_RETURN_ON_DEVICE_NOT_FOUND(desc, name, TAG, "Device %s not found", name);
 
-    /* Decrement reference count */
-    handle->ref_count--;
-    ESP_LOGI(TAG, "Deinit device %s ref_count: %d device_handle:%p", name, handle->ref_count, handle->device_handle);
-
-    /* Only deinitialize if ref_count reaches 0 */
-    if (handle->ref_count == 0) {
-        /* Use the cleanup bound to this successfully initialized instance. */
-        esp_board_device_deinit_func bound_deinit =
-            (esp_board_device_deinit_func)esp_board_runtime_get_bound_deinit(name);
-        if (!bound_deinit) {
-            handle->ref_count = old_ref_count;
-            ESP_LOGE(TAG, "No deinit function for device: %s", name);
-            return ESP_BOARD_ERR_DEVICE_NO_INIT;
-        }
-
-        const esp_board_device_desc_t *desc = esp_board_find_device_desc(name);
-        if (desc == NULL) {
-            handle->ref_count = old_ref_count;
-            ESP_BOARD_RETURN_ON_DEVICE_NOT_FOUND(desc, name, TAG, "Device %s not found", name);
-        }
-        esp_err_t ret = bound_deinit(handle->device_handle);
-        if (ret != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to deinit device: %s", name);
-            handle->ref_count = old_ref_count;
-            return ret;
-        }
-        handle->device_handle = NULL;
-        (void)esp_board_runtime_set_initialized(name, false);
-
-        if (desc->power_ctrl_device != NULL) {
-            /* Keep power available until the device has finished cleanup. */
-            esp_err_t power_ret = esp_board_device_deinit(desc->power_ctrl_device);
-            if (power_ret != ESP_OK) {
-                ESP_LOGW(TAG, "Failed to release power control device %s of %s", desc->power_ctrl_device, name);
-            }
-        }
-
-        for (int i = 0; i < desc->depends_on_num; i++) {
-            esp_err_t dep_ret = esp_board_device_deinit_internal(desc->depends_on[i], true);
-            if (dep_ret != ESP_OK) {
-                ESP_LOGW(TAG, "Failed to release dependency %s of %s", desc->depends_on[i], name);
-            }
-        }
-    } else {
-        ESP_LOGD(TAG, "Device %s still has %d references, not deinitializing", name, handle->ref_count);
+    /* Keep reverse lookup available to the callback. Once it returns the
+     * handle may already have been freed, including on an error. */
+    handle->ref_count = 0;
+    esp_err_t ret = bound_deinit(handle->device_handle);
+    handle->device_handle = NULL;
+    if (ret != ESP_OK) {
+        esp_board_runtime_mark_failed(name, ESP_BOARD_DRIVER_CLEANUP_FAILED);
+        return ret;
     }
-    return ESP_OK;
+    return finish_device_cleanup(desc, desc->depends_on_num, owns_separate_power_ref(desc));
 }
 
 esp_err_t esp_board_device_deinit(const char *name)
@@ -554,7 +588,9 @@ esp_err_t esp_board_device_show(const char *name)
         ESP_LOGI(TAG, "Device %s:", name);
         ESP_LOGI(TAG, "  Type: %s", desc->type);
         ESP_LOGI(TAG, "  Config size: %d", desc->cfg_size);
-        if (handle) {
+        if (esp_board_runtime_get_failure(desc->name)) {
+            ESP_LOGI(TAG, "  Status: Cleanup failed, restart required");
+        } else if (handle) {
             ESP_LOGI(TAG, "  Handle: %p", handle->device_handle);
             ESP_LOGI(TAG, "  Status: %s", handle->device_handle ? "Initialized" : "Not initialized");
             ESP_LOGI(TAG, "  Ref count: %d", handle->ref_count);
@@ -569,7 +605,9 @@ esp_err_t esp_board_device_show(const char *name)
             ESP_LOGI(TAG, "Device %s:", desc->name);
             ESP_LOGI(TAG, "  Type: %s", desc->type);
             ESP_LOGI(TAG, "  Config size: %d", desc->cfg_size);
-            if (handle) {
+            if (esp_board_runtime_get_failure(desc->name)) {
+                ESP_LOGI(TAG, "  Status: Cleanup failed, restart required");
+            } else if (handle) {
                 ESP_LOGI(TAG, "  Handle: %p", handle->device_handle);
                 ESP_LOGI(TAG, "  Status: %s", handle->device_handle ? "Initialized" : "Not initialized");
                 ESP_LOGI(TAG, "  Ref count: %d", handle->ref_count);
@@ -634,74 +672,30 @@ esp_err_t esp_board_device_deinit_all(void)
         return ESP_ERR_INVALID_STATE;
     }
 
-    esp_err_t ret;
+    esp_err_t result = ESP_OK;
     bool made_progress;
-    int total_devices_freed = 0;
-
     do {
         made_progress = false;
-        esp_board_device_handle_t *handle = g_esp_board_device_handles;
-
-        while (handle) {
-            if (handle->ref_count > 0 && handle->device_handle != NULL) {
-                bool has_active_dependent = false;
-                esp_board_device_handle_t *dep_check = g_esp_board_device_handles;
-                while (dep_check) {
-                    if (dep_check->device_handle && dep_check != handle) {
-                        const esp_board_device_desc_t *dep_desc = esp_board_find_device_desc(dep_check->name);
-                        if (dep_desc) {
-                            if (dep_desc->power_ctrl_device && strcmp(dep_desc->power_ctrl_device, handle->name) == 0) {
-                                has_active_dependent = true;
-                            }
-                            for (int i = 0; i < dep_desc->depends_on_num; i++) {
-                                if (strcmp(dep_desc->depends_on[i], handle->name) == 0) {
-                                    has_active_dependent = true;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    if (has_active_dependent) {
-                        break;
-                    }
-                    dep_check = dep_check->next;
-                }
-                if (has_active_dependent) {
-                    ESP_LOGD(TAG, "Auto-deinit skipping %s (still has active dependents)", handle->name);
-                    handle = handle->next;
-                    continue;
-                }
-
-                ret = esp_board_device_deinit_internal(handle->name, true);
-                if (ret == ESP_OK) {
-                    made_progress = true;
-                    total_devices_freed++;
-                    ESP_LOGD(TAG, "Auto-deinit processed device: %s", handle->name);
-                } else {
-                    ESP_LOGE(TAG, "Failed to deinitialize device: %s (err: 0x%x)", handle->name, ret);
-                }
+        for (esp_board_device_handle_t *h = g_esp_board_device_handles; h; h = h->next) {
+            if (h->ref_count == 0 || !h->device_handle || count_active_device_dependents(h->name) > 0) {
+                continue;
             }
-            handle = handle->next;
+            esp_err_t ret = esp_board_device_deinit_internal(h->name, true);
+            if (ret == ESP_OK) {
+                made_progress = true;
+            } else if (result == ESP_OK) {
+                result = ret;
+            }
         }
     } while (made_progress);
 
-    int remaining = 0;
-    esp_board_device_handle_t *handle = g_esp_board_device_handles;
-    while (handle) {
-        if (handle->ref_count > 0 || handle->device_handle != NULL) {
-            remaining++;
-            ESP_LOGW(TAG, "Warning: Device %s was left initialized (ref_count: %d)", handle->name, handle->ref_count);
+    for (esp_board_device_handle_t *h = g_esp_board_device_handles; h; h = h->next) {
+        if (device_is_active(h->name)) {
+            ESP_LOGW(TAG, "Device %s was not fully released", h->name);
+            return result == ESP_OK ? ESP_FAIL : result;
         }
-        handle = handle->next;
     }
-
-    if (remaining > 0) {
-        ESP_LOGE(TAG, "Completed deinit_all with %d items successfully freed, but %d devices remain.", total_devices_freed, remaining);
-        return ESP_FAIL;
-    }
-
-    ESP_LOGI(TAG, "Successfully deinitialized all devices (%d total)", total_devices_freed);
-    return ESP_OK;
+    return result;
 }
 
 const esp_board_device_handle_t *esp_board_device_find_by_handle(void *device_handle)
@@ -717,7 +711,7 @@ const esp_board_device_handle_t *esp_board_device_find_by_handle(void *device_ha
     esp_board_device_handle_t *slow = handle;
     esp_board_device_handle_t *fast = handle;
     while (handle) {
-        if (handle->device_handle == device_handle) {
+        if (handle->device_handle == device_handle && !esp_board_runtime_get_failure(handle->name)) {
             return handle;
         }
         handle = handle->next;
@@ -731,15 +725,18 @@ const esp_board_device_handle_t *esp_board_device_find_by_handle(void *device_ha
     return NULL;
 }
 
-esp_err_t esp_board_device_power_ctrl(const char *name, bool power_on)
+static esp_err_t control_device_power(const char *name, bool power_on, bool acquire)
 {
-#ifdef CONFIG_ESP_BOARD_DEV_POWER_CTRL_SUPPORT
+#if CONFIG_ESP_BOARD_DEV_POWER_CTRL_SUPPORT
     if (esp_board_runtime_get_prepare_state() == ESP_BOARD_RUNTIME_FAILED) {
         return ESP_ERR_INVALID_STATE;
     }
     if (name == NULL) {
         ESP_LOGE(TAG, "Device name is NULL");
         return ESP_BOARD_ERR_MANAGER_INVALID_ARG;
+    }
+    if (esp_board_runtime_get_failure(name)) {
+        return ESP_ERR_INVALID_STATE;
     }
     /* Find the device description by name */
     const esp_board_device_desc_t *desc = esp_board_find_device_desc(name);
@@ -749,25 +746,26 @@ esp_err_t esp_board_device_power_ctrl(const char *name, bool power_on)
         return ESP_BOARD_ERR_DEVICE_NOT_SUPPORTED;
     }
 
-    /* Find the power control device handle by name, init if not already done */
+    /* Each consumer retains its own reference even if the controller is already active. */
     esp_board_device_handle_t *handle = esp_board_find_device_handle(desc->power_ctrl_device);
     ESP_BOARD_RETURN_ON_DEVICE_NOT_FOUND(handle, desc->power_ctrl_device, TAG, "Power control device %s not found", desc->power_ctrl_device);
-    bool power_ctrl_auto_inited = false;
-    if (handle->ref_count < 1) {
-        ESP_LOGI(TAG, "Power control device %s is not initialized, try to init it first", desc->power_ctrl_device);
+    bool acquired = false;
+    if (acquire || handle->ref_count == 0) {
         esp_err_t ret = esp_board_device_init(desc->power_ctrl_device);
-        if (ret != ESP_OK || handle->device_handle == NULL) {
+        if (ret != ESP_OK) {
             ESP_LOGE(TAG, "Failed to initialize power control device %s: %d", desc->power_ctrl_device, ret);
-            return ret != ESP_OK ? ret : ESP_BOARD_ERR_DEVICE_NO_HANDLE;
+            return ret;
         }
-        power_ctrl_auto_inited = true;
+        acquired = true;
+    }
+    if (handle->device_handle == NULL) {
+        release_power_ctrl(desc, acquired);
+        return ESP_BOARD_ERR_DEVICE_NO_HANDLE;
     }
     const esp_board_device_desc_t *power_ctrl_desc = esp_board_find_device_desc(desc->power_ctrl_device);
     if (power_ctrl_desc == NULL || power_ctrl_desc->sub_type == NULL) {
         ESP_LOGE(TAG, "Power control device %s has no sub_type", desc->power_ctrl_device);
-        if (power_ctrl_auto_inited) {
-            esp_board_device_deinit_internal(desc->power_ctrl_device, true);
-        }
+        release_power_ctrl(desc, acquired);
         return power_ctrl_desc == NULL ? ESP_BOARD_ERR_DEVICE_NOT_FOUND : ESP_BOARD_ERR_MANAGER_INVALID_ARG;
     }
 
@@ -777,19 +775,21 @@ esp_err_t esp_board_device_power_ctrl(const char *name, bool power_on)
     void *extra_func = NULL;
     if (esp_board_extra_func_get(power_ctrl_func_name, &extra_func) != 0) {
         ESP_LOGE(TAG, "Power control function %s not found for device %s", power_ctrl_func_name, desc->power_ctrl_device);
-        if (power_ctrl_auto_inited) {
-            esp_board_device_deinit_internal(desc->power_ctrl_device, true);
-        }
+        release_power_ctrl(desc, acquired);
         return ESP_BOARD_ERR_MANAGER_INVALID_ARG;
     }
     esp_board_device_power_ctrl_func power_ctrl_func = (esp_board_device_power_ctrl_func)extra_func;
 
-    /* Call the power control function */
+    /* The callback may itself request power. Reuse the reference just acquired. */
+    if (acquire) {
+        esp_board_runtime_set_power_state(name, ESP_BOARD_POWER_OFF);
+    }
     if (power_ctrl_func(handle->device_handle, name, power_on) != 0) {
         ESP_LOGE(TAG, "Failed to control power for device %s", name);
-        if (power_ctrl_auto_inited) {
-            esp_board_device_deinit_internal(desc->power_ctrl_device, true);
+        if (acquire) {
+            esp_board_runtime_set_power_state(name, ESP_BOARD_POWER_UNBOUND);
         }
+        release_power_ctrl(desc, acquired);
         return ESP_BOARD_ERR_MANAGER_INVALID_ARG;
     }
 
@@ -797,9 +797,21 @@ esp_err_t esp_board_device_power_ctrl(const char *name, bool power_on)
 #else
     (void)name;
     (void)power_on;
+    (void)acquire;
     ESP_LOGW(TAG, "Power control support not enabled in configuration");
     return ESP_BOARD_ERR_DEVICE_NOT_SUPPORTED;
 #endif  /* CONFIG_ESP_BOARD_DEV_POWER_CTRL_SUPPORT */
+}
+
+esp_err_t esp_board_device_power_ctrl(const char *name, bool power_on)
+{
+    bool active = esp_board_runtime_is_initialized(name);
+    bool acquire = active && esp_board_runtime_get_power_state(name) == ESP_BOARD_POWER_UNBOUND;
+    esp_err_t ret = control_device_power(name, power_on, acquire);
+    if (ret == ESP_OK && active) {
+        esp_board_runtime_set_power_state(name, power_on ? ESP_BOARD_POWER_ON : ESP_BOARD_POWER_OFF);
+    }
+    return ret;
 }
 
 esp_err_t esp_board_device_callback_register(const char *name, void *call_back_func, void *user_data)

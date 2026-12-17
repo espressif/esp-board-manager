@@ -12,6 +12,7 @@
 #include "esp_board_extra_func_entry.h"
 
 static const char *TAG = "DEV_BUTTON_SUB_CUSTOM";
+static uint8_t s_custom_button_rollback_failed_handle;
 
 int dev_button_sub_custom_init(void *cfg, int cfg_size, void **device_handle)
 {
@@ -44,8 +45,8 @@ int dev_button_sub_custom_init(void *cfg, int cfg_size, void **device_handle)
     esp_err_t ret = iot_button_create(&config->button_timing_cfg, driver, &btn_handle);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to create custom button: %s", esp_err_to_name(ret));
-        if (driver->del) {
-            driver->del(driver);  // cleanup if creation fails
+        if (driver->del && driver->del(driver) != ESP_OK) {
+            *device_handle = &s_custom_button_rollback_failed_handle;
         }
         return -1;
     }
@@ -54,7 +55,9 @@ int dev_button_sub_custom_init(void *cfg, int cfg_size, void **device_handle)
     dev_button_handles_t *button_handles = calloc(1, sizeof(dev_button_handles_t));
     if (button_handles == NULL) {
         ESP_LOGE(TAG, "Failed to allocate memory for dev_button_handles");
-        iot_button_delete(btn_handle);
+        if (iot_button_delete(btn_handle) != ESP_OK) {
+            *device_handle = &s_custom_button_rollback_failed_handle;
+        }
         return -1;
     }
     button_handles->num_buttons = 1;
@@ -71,13 +74,16 @@ int dev_button_sub_custom_deinit(void *device_handle)
     }
 
     dev_button_handles_t *handle = (dev_button_handles_t *)device_handle;
+    esp_err_t ret = ESP_OK;
     if (handle->button_handles[0]) {
-        iot_button_delete(handle->button_handles[0]);
+        ret = iot_button_delete(handle->button_handles[0]);
     }
 
     free(handle);
-    ESP_LOGI(TAG, "Successfully deinitialized custom button");
-    return 0;
+    if (ret == ESP_OK) {
+        ESP_LOGI(TAG, "Successfully deinitialized custom button");
+    }
+    return ret;
 }
 
 ESP_BOARD_SUBTYPE_ENTRY_IMPLEMENT(button, custom, dev_button_sub_custom_init, dev_button_sub_custom_deinit);

@@ -125,8 +125,8 @@ int dev_littlefs_init(void *cfg, int cfg_size, void **device_handle);
  * @param[in]  device_handle  Handle returned by dev_littlefs_init
  *
  * @return
- *       - 0   On success
- *       - -1  On failure
+ *       - 0         On success
+ *       - Non-zero  On failure
  */
 int dev_littlefs_deinit(void *device_handle);
 

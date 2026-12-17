@@ -24,6 +24,7 @@ extern "C" {
 #define BMGR_TEST_CASE_FLAG_NEEDS_BOARD    BIT(3)
 #define BMGR_TEST_CASE_FLAG_NEEDS_DISPLAY  BIT(4)
 #define BMGR_TEST_CASE_FLAG_NEEDS_AUDIO    BIT(5)
+#define BMGR_TEST_CASE_FLAG_SINGLE_ONLY    BIT(6)  /* Never run in a batch, even with --include-manual. */
 
 /* Maximum number of devices/peripherals a single case can declare as resources. */
 #define BMGR_TEST_MAX_RESOURCES  6

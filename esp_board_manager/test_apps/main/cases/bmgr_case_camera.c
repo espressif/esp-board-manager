@@ -7,6 +7,7 @@
 
 #include <inttypes.h>
 #include <stdio.h>
+#include "esp_log.h"
 #include "sdkconfig.h"
 #include "bmgr_test_json.h"
 #include "bmgr_test_names.h"
@@ -80,11 +81,15 @@ static esp_err_t run_camera_capture(bmgr_test_context_t *ctx, int argc, char **a
     return ESP_OK;
 }
 
+/* The case owns the last reference. Automatic cleanup would retry a failed deinit. */
 static esp_err_t run_camera_deinit_busy(bmgr_test_context_t *ctx, int argc, char **argv)
 {
-    (void)ctx;
     (void)argc;
     (void)argv;
+    if (ctx->board_inited) {
+        ESP_LOGE("TEST_DEV_CAMERA", "Run camera.deinit_busy after a restart, before bmgr init");
+        return ESP_ERR_INVALID_STATE;
+    }
     return test_dev_camera_deinit_busy();
 }
 #endif  /* CONFIG_ESP_BOARD_DEV_CAMERA_SUPPORT */
@@ -110,8 +115,7 @@ void bmgr_register_camera_cases(void)
             .resources = {
                 BMGR_TEST_RESOURCE_REQUIRED(BMGR_TEST_NAME_CAMERA),
                 /* Needed so /sdcard exists when saving the captured JPEG; optional so
-                 * boards without an FS_FAT device (or without a card inserted) still
-                 * run the capture itself. */
+                 * boards without an FS_FAT device still run the capture itself. */
                 BMGR_TEST_RESOURCE_OPTIONAL(BMGR_TEST_NAME_FS_FAT),
             },
             .run = run_camera_capture,
@@ -120,14 +124,14 @@ void bmgr_register_camera_cases(void)
         {
             .name = "camera.deinit_busy",
             .group = "camera",
-            .help = "Fail last-ref camera deinit while the V4L2 path is still open",
-            .resources = {
-                BMGR_TEST_RESOURCE_REQUIRED(BMGR_TEST_NAME_CAMERA),
-            },
+            .help = "Run alone before bmgr init, then restart: fail camera deinit with V4L2 open",
             .run = run_camera_deinit_busy,
-            .flags = BMGR_TEST_CASE_FLAG_NEEDS_BOARD,
+            .flags = BMGR_TEST_CASE_FLAG_SINGLE_ONLY | BMGR_TEST_CASE_FLAG_DESTRUCTIVE,
         },
+    };
+    ESP_ERROR_CHECK(bmgr_test_registry_add(camera_cases, ARRAY_SIZE(camera_cases)));
 #ifdef CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUPPORT
+    static const bmgr_test_case_t camera_lcd_cases[] = {
         {
             .name = "camera.lcd",
             .group = "camera",
@@ -140,8 +144,8 @@ void bmgr_register_camera_cases(void)
             .run = run_camera_lcd,
             .flags = BMGR_TEST_CASE_FLAG_MANUAL | BMGR_TEST_CASE_FLAG_NEEDS_BOARD | BMGR_TEST_CASE_FLAG_NEEDS_DISPLAY,
         },
-#endif  /* CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUPPORT */
     };
-    ESP_ERROR_CHECK(bmgr_test_registry_add(camera_cases, ARRAY_SIZE(camera_cases)));
+    ESP_ERROR_CHECK(bmgr_test_registry_add(camera_lcd_cases, ARRAY_SIZE(camera_lcd_cases)));
+#endif  /* CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUPPORT */
 #endif  /* CONFIG_ESP_BOARD_DEV_CAMERA_SUPPORT */
 }

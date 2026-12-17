@@ -18,12 +18,14 @@ This extension is automatically discovered by ESP-IDF v6.0+ when placed as 'idf_
 directory. The extension will be loaded after project configuration with 'idf.py reconfigure' or 'idf.py build'.
 """
 
+import json
 import os
 import sys
 import click
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from tempfile import NamedTemporaryFile
+from typing import Dict, List, Optional, Sequence, Set, Tuple, Union
 import logging
 
 # Add current directory to path for imports
@@ -42,7 +44,16 @@ from generators.utils.file_utils import (
     normalize_project_dir,
     resolve_customer_path_arg,
 )
-from generators.sdkconfig_manager import SDKConfigManager
+from generators.utils.yaml_utils import BoardConfigYamlError, load_board_yaml_file
+from generators.sdkconfig_manager import (
+    SDKConfigManager,
+    build_target_mismatch_message,
+    cached_idf_target,
+    cached_sdkconfig_defaults,
+    defaults_cache_state,
+    expand_sdkconfig_defaults,
+    resolve_sdkconfig_defaults,
+)
 from create_new_board import BoardCreator
 import re
 
@@ -73,6 +84,11 @@ _GLOBAL_CALLBACK_SKIP_TASKS = frozenset({
     'bmgr',
 })
 
+_BUILD_TARGET_SKIP_TASKS = _GLOBAL_CALLBACK_SKIP_TASKS | {
+    'monitor', 'openocd', 'gdb', 'gdbgui', 'gdbtui', 'coredump-info', 'coredump-debug',
+    'size', 'size-components', 'size-files', 'efuse-summary',
+}
+
 
 def _validate_mixed_bmgr_tasks(task_names: Tuple[str, ...]) -> None:
     """Disallow ``idf.py bmgr ... gen-bmgr-config`` (or reverse) in one invocation."""
@@ -83,17 +99,27 @@ def _validate_mixed_bmgr_tasks(task_names: Tuple[str, ...]) -> None:
         )
 
 
-def _global_callback_needs_config(tasks) -> bool:
-    return any(
-        task.name not in _GLOBAL_CALLBACK_SKIP_TASKS
-        and not (
-            getattr(task, 'aliases', None)
-            and any(alias in _GLOBAL_CALLBACK_SKIP_TASKS for alias in task.aliases)
-        )
-        for task in tasks
-    )
+def _task_names(task) -> Set[str]:
+    return {task.name, *(getattr(task, 'aliases', None) or [])}
 
-_GLOBAL_CALLBACK_RUN_KEYS: Set[Tuple[str, Tuple[str, ...]]] = set()
+
+def _global_callback_needs_config(tasks) -> bool:
+    return any(_GLOBAL_CALLBACK_SKIP_TASKS.isdisjoint(_task_names(task)) for task in tasks)
+
+
+def _needs_build_target_check(tasks) -> bool:
+    """Only a cleanup before the first build/configure action makes the old target irrelevant."""
+    for task in tasks:
+        names = _task_names(task)
+        if names & {'fullclean', 'set-target'}:
+            return False
+        if _BUILD_TARGET_SKIP_TASKS.isdisjoint(names):
+            return True
+    return False
+
+
+_GLOBAL_CALLBACK_RUN_KEYS: Set[Tuple[str, str, Tuple[str, ...]]] = set()
+
 
 def _base_actions_have_bmgr(base_actions: Dict) -> bool:
     actions = base_actions.get('actions', {}) if isinstance(base_actions, dict) else {}
@@ -123,6 +149,10 @@ class BmgrCommandArgs:
     clean: bool
     new_board: Optional[str]
     list_filter: Optional[str] = None
+    gen_defines: bool = False
+    build_dir: Optional[str] = None
+    explicit_sdkconfig_defaults: Optional[str] = None
+    idf_target: Optional[str] = None
 
 
 BMGR_OPTIONS_REQUIRING_VALUE = frozenset({
@@ -185,105 +215,93 @@ def _find_positional_argument_after_command(argv: List[str], command_name: str) 
 
 
 def _parse_bmgr_defaults_symbols(
-    defaults_path: str,
+    defaults_path: Union[str, Path, Sequence[Union[str, Path]]],
 ) -> Tuple[Optional[str], Set[str], Set[str], Dict[str, Set[str]]]:
-    """Parse expected board-manager symbols from board_manager.defaults."""
-    selected_board = None
-    device_types: Set[str] = set()
-    peripheral_types: Set[str] = set()
-    device_subtypes: Dict[str, Set[str]] = {}
-
-    line_board = re.compile(r'^CONFIG_ESP_BOARD_([A-Z0-9_]+)=y\s*$')
-    line_periph = re.compile(r'^CONFIG_ESP_BOARD_PERIPH_([A-Z0-9_]+)_SUPPORT=y\s*$')
-    line_dev_sub = re.compile(r'^CONFIG_ESP_BOARD_DEV_([A-Z0-9_]+)_SUB_([A-Z0-9_]+)_SUPPORT=y\s*$')
-    line_dev = re.compile(r'^CONFIG_ESP_BOARD_DEV_([A-Z0-9_]+)_SUPPORT=y\s*$')
-
-    with open(defaults_path, 'r', encoding='utf-8') as f:
-        for raw in f:
-            line = raw.strip()
-            if not line or line.startswith('#'):
-                continue
-
-            m = line_periph.match(line)
-            if m:
-                peripheral_types.add(m.group(1).lower())
-                continue
-
-            m = line_dev_sub.match(line)
-            if m:
-                dev_type = m.group(1).lower()
-                subtype = m.group(2).lower()
-                device_types.add(dev_type)
-                device_subtypes.setdefault(dev_type, set()).add(subtype)
-                continue
-
-            m = line_dev.match(line)
-            if m:
-                device_types.add(m.group(1).lower())
-                continue
-
-            m = line_board.match(line)
-            if m:
-                board_macro = m.group(1)
-                # Exclude *_SUPPORT symbols; this regex runs last as a fallback.
-                if not board_macro.endswith('_SUPPORT'):
-                    selected_board = board_macro.lower()
-
-    return selected_board, device_types, peripheral_types, device_subtypes
+    """Parse expected board-manager symbols from ordered board defaults."""
+    return SDKConfigManager.parse_bmgr_defaults_symbols(defaults_path)
 
 
-def _parse_idf_target_from_defaults(defaults_path: str) -> Optional[str]:
-    """Parse CONFIG_IDF_TARGET from a sdkconfig defaults file."""
-    line_re_dq = re.compile(r'^CONFIG_IDF_TARGET="([^"]*)"\s*$')
-    line_re_sq = re.compile(r"^CONFIG_IDF_TARGET='([^']*)'\s*$")
-    line_re_bare = re.compile(r'^CONFIG_IDF_TARGET=([^#\s]+)\s*$')
+def _generated_board_name(generated_defaults: Path) -> Optional[str]:
+    try:
+        metadata = load_board_yaml_file(generated_defaults.with_name('gen_board_metadata.yaml'))
+        board = metadata.get('board')
+    except (OSError, BoardConfigYamlError):
+        board = None
+    if not board:
+        # Older generated components record the original spelling in board_manager.defaults.
+        board, _, _, _ = SDKConfigManager.parse_bmgr_defaults_symbols(generated_defaults)
+    return board
 
-    with open(defaults_path, 'r', encoding='utf-8') as f:
-        for raw in f:
-            line = raw.strip()
-            if not line or line.startswith('#'):
-                continue
-            match = line_re_dq.match(line) or line_re_sq.match(line)
-            if match:
-                return match.group(1)
-            match = line_re_bare.match(line)
-            if match:
-                return match.group(1).strip('"').strip("'")
+
+def _project_board_defaults(project_dir: Path, generated_defaults: Path) -> Optional[str]:
+    """Find the project defaults named for the board selected at generation time."""
+    board = _generated_board_name(generated_defaults)
+    path = SDKConfigManager.resolve_project_board_defaults_path(project_dir, board)
+    return str(path) if path is not None else None
+
+
+def _cache_entry_index(entries: Sequence[str], name: str) -> Optional[int]:
+    """The last -D assignment wins, including an explicit empty value."""
+    for i in reversed(range(len(entries))):
+        if re.match(rf'^{name}(?::[A-Za-z]+)?=', entries[i]):
+            return i
     return None
 
 
-def _resolve_sdkconfig_defaults_entry(entry: str, project_dir: str) -> str:
-    """Resolve an SDKCONFIG_DEFAULTS entry the same way ESP-IDF does."""
-    path = Path(entry).expanduser()
-    if path.is_absolute():
-        return str(path.resolve())
-    return str((Path(project_dir) / path).resolve())
+def _idf_target_cache_entry(entries: Sequence[str]) -> Optional[str]:
+    index = _cache_entry_index(entries, 'IDF_TARGET')
+    return entries[index].partition('=')[2] if index is not None else None
 
 
-def _sdkconfig_default_with_target(defaults_path: str, idf_target: str) -> Optional[str]:
-    target_path = f'{defaults_path}.{idf_target}'
-    return target_path if os.path.exists(target_path) else None
+def _remember_cached_defaults(ctx, build_dir: Path, merged: str, explicit: str, automatic_board: str) -> None:
+    # Record which paths came from -D after CMake has created its build directory.
+    def save() -> None:
+        if cached_sdkconfig_defaults(build_dir) == merged:
+            state_file = build_dir / 'config' / 'bmgr_defaults.json'
+            if state_file.parent.is_dir():
+                state = {'merged': merged, 'explicit': explicit, 'automatic_board': automatic_board}
+                with NamedTemporaryFile(mode='w', encoding='utf-8', dir=state_file.parent, delete=False) as tmp:
+                    json.dump(state, tmp)
+                Path(tmp.name).replace(state_file)
+
+    if ctx is not None:
+        ctx.call_on_close(save)
 
 
-def _iter_sdkconfig_defaults_with_target(defaults_paths: List[str], idf_target: str) -> List[str]:
-    paths: List[str] = []
-    for defaults_path in defaults_paths:
-        paths.append(defaults_path)
-        target_path = _sdkconfig_default_with_target(defaults_path, idf_target)
-        if target_path:
-            paths.append(target_path)
-    return paths
+def _configure_sdkconfig_defaults(ctx, args, project_dir: Path, generated: Path, sdkconfig_exists: bool) -> List[str]:
+    """Use the same defaults for first configure and subsequent consistency checks."""
+    build_dir = Path(args.get('build_dir') or project_dir / 'build')
+    cache_entries = args.get('define_cache_entry', [])
+    defaults_index = _cache_entry_index(cache_entries, 'SDKCONFIG_DEFAULTS')
+    cli = cache_entries[defaults_index].partition('=')[2] if defaults_index is not None else None
+    cached = cached_sdkconfig_defaults(build_dir)
+    state = defaults_cache_state(build_dir, cached)
+    defaults = resolve_sdkconfig_defaults(
+        project_dir, generated, _project_board_defaults(project_dir, generated),
+        explicit=cli, cached=cached, state=state,
+    )
+    if sdkconfig_exists:
+        # CMake checks that all cached paths exist even when the sdkconfig is already saved.
+        previous_board = state.get('automatic_board')
+        if defaults_index is None and previous_board and not Path(previous_board).is_file():
+            remaining = ';'.join(path for path in cached.split(';') if path != previous_board)
+            cache_entries.append(f'SDKCONFIG_DEFAULTS={remaining}')
+            _remember_cached_defaults(ctx, build_dir, remaining, state['explicit'], '')
+        elif state and cli is not None:
+            _remember_cached_defaults(ctx, build_dir, cli, cli, '')
+        return defaults.paths
 
-
-def _append_resolved_sdkconfig_defaults(
-    defaults_list: List[str],
-    entry: str,
-    project_dir: str,
-) -> None:
-    """Append a resolved defaults path once, preserving first-seen priority."""
-    resolved = _resolve_sdkconfig_defaults_entry(entry, project_dir)
-    if resolved not in defaults_list:
-        defaults_list.append(resolved)
+    merged = ';'.join(defaults.paths)
+    os.environ['SDKCONFIG_DEFAULTS'] = merged
+    if defaults_index is not None:
+        key = cache_entries[defaults_index].partition('=')[0]
+        cache_entries[defaults_index] = f'{key}={merged}'
+    elif defaults.explicit is not None:
+        cache_entries.append(f'SDKCONFIG_DEFAULTS={merged}')
+    if defaults.explicit is not None:
+        _remember_cached_defaults(ctx, build_dir, merged, defaults.explicit, defaults.automatic_board)
+    print(f'[Board Manager] SDKCONFIG_DEFAULTS set to: {merged}')
+    return defaults.paths
 
 
 def _print_board_defaults_precedence_hint() -> None:
@@ -345,32 +363,56 @@ def action_extensions(base_actions: Dict, project_path: str) -> Dict:
         return None
 
     def board_manager_global_callback(ctx, global_args, tasks):
-        """Inject ``board_manager.defaults`` into SDKCONFIG_DEFAULTS when ``sdkconfig`` is absent; otherwise warn-only sdkconfig consistency check."""
+        """Check the build target before injecting defaults or checking an existing sdkconfig."""
         task_names = tuple(t.name for t in tasks)
         _validate_mixed_bmgr_tasks(task_names)
         if not _global_callback_needs_config(tasks):
             return
         proj_dir = _resolve_project_dir(global_args, project_path)
-        run_key = (os.path.abspath(proj_dir), task_names)
+        build_dir = Path(global_args.get('build_dir') or (Path(proj_dir) / 'build'))
+        run_key = (os.path.abspath(proj_dir), os.path.abspath(build_dir), task_names)
         if run_key in _GLOBAL_CALLBACK_RUN_KEYS:
             return
-        _GLOBAL_CALLBACK_RUN_KEYS.add(run_key)
 
         print(f"[Board Manager] Running global callback for tasks: {', '.join(t.name for t in tasks)}")
         patch_file = os.path.join(proj_dir, 'components', 'gen_bmgr_codes', 'board_manager.defaults')
         if not os.path.exists(patch_file):
             return
 
+        if _needs_build_target_check(tasks):
+            cached_target = cached_idf_target(build_dir)
+            board_target = SDKConfigManager.normalize_idf_target_string(
+                SDKConfigManager.parse_idf_target_from_defaults_file(patch_file)
+            )
+            if cached_target and board_target and cached_target != board_target:
+                message = build_target_mismatch_message(
+                    Path(proj_dir), build_dir, cached_target, _generated_board_name(Path(patch_file)), board_target,
+                )
+                raise FatalError(f'[Board Manager] {message}')
+
+        _GLOBAL_CALLBACK_RUN_KEYS.add(run_key)
         _print_board_defaults_precedence_hint()
 
         sdk_file = os.path.join(proj_dir, 'sdkconfig')
-        if os.path.exists(sdk_file):
+        sdkconfig_exists = os.path.exists(sdk_file)
+        defaults_paths = _configure_sdkconfig_defaults(
+            ctx, global_args, Path(proj_dir), Path(patch_file), sdkconfig_exists,
+        )
+        if sdkconfig_exists:
             if _env_flag_true('ESP_BOARD_MANAGER_SKIP_SDKCONFIG_CHECK'):
                 print('[Board Manager] sdkconfig consistency check skipped by ESP_BOARD_MANAGER_SKIP_SDKCONFIG_CHECK')
                 return
 
             print('[Board Manager] Checking sdkconfig consistency before action execution...')
-            selected_board, device_types, peripheral_types, device_subtypes = _parse_bmgr_defaults_symbols(patch_file)
+            idf_target = (
+                os.environ.get('IDF_TARGET')
+                or _idf_target_cache_entry(global_args.get('define_cache_entry') or [])
+                or SDKConfigManager.parse_idf_target_from_sdkconfig_file(sdk_file)
+                or SDKConfigManager.parse_idf_target_from_defaults_file(patch_file)
+            )
+            selected_board, device_types, peripheral_types, device_subtypes = _parse_bmgr_defaults_symbols(
+                expand_sdkconfig_defaults(defaults_paths, idf_target)
+            )
             if not selected_board:
                 print('[Board Manager] Warning: failed to parse selected board from board_manager.defaults.')
                 print(
@@ -405,44 +447,6 @@ def action_extensions(base_actions: Dict, project_path: str) -> Dict:
                 print('[Board Manager] Warning: sdkconfig consistency check failed. Build continues without auto-fix in callback.')
             return
 
-        defaults_list: List[str] = []
-        sdkconfig_defaults = os.path.join(proj_dir, 'sdkconfig.defaults')
-        if os.path.exists(sdkconfig_defaults):
-            sdkconfig_defaults_abs = os.path.abspath(sdkconfig_defaults)
-            if sdkconfig_defaults_abs not in defaults_list:
-                defaults_list.append(sdkconfig_defaults_abs)
-
-        abs_patch_file = os.path.abspath(patch_file)
-        if abs_patch_file not in defaults_list:
-            defaults_list.append(abs_patch_file)
-
-        env_defaults = os.environ.get('SDKCONFIG_DEFAULTS', '')
-        if env_defaults:
-            for f in env_defaults.split(';'):
-                f = f.strip()
-                if not f:
-                    continue
-                _append_resolved_sdkconfig_defaults(defaults_list, f, proj_dir)
-
-        define_cache_entries = global_args.get('define_cache_entry', [])
-        sdkconfig_defaults_entry_index = None
-        for i, entry in enumerate(define_cache_entries):
-            if entry.startswith('SDKCONFIG_DEFAULTS='):
-                sdkconfig_defaults_entry_index = i
-                cache_defaults = entry.split('=', 1)[1]
-                for f in cache_defaults.split(';'):
-                    f = f.strip()
-                    if not f:
-                        continue
-                    _append_resolved_sdkconfig_defaults(defaults_list, f, proj_dir)
-                break
-
-        os.environ['SDKCONFIG_DEFAULTS'] = ';'.join(defaults_list)
-
-        if sdkconfig_defaults_entry_index is not None:
-            define_cache_entries[sdkconfig_defaults_entry_index] = f'SDKCONFIG_DEFAULTS={";".join(defaults_list)}'
-        print(f'[Board Manager] SDKCONFIG_DEFAULTS set to: {";".join(defaults_list)}')
-
     def _build_bmgr_command_args(kwargs) -> BmgrCommandArgs:
         return BmgrCommandArgs(
             list_boards=kwargs.get('list_boards', False),
@@ -453,6 +457,7 @@ def action_extensions(base_actions: Dict, project_path: str) -> Dict:
             devices_only=kwargs.get('devices_only', False),
             kconfig_only=kwargs.get('kconfig_only', False),
             writable=kwargs.get('writable', False),
+            gen_defines=kwargs.get('gen_defines', False),
             skip_sdkconfig_check=kwargs.get('skip_sdkconfig_check', False),
             skip_soc_capability_check=kwargs.get('skip_soc_capability_check', False),
             log_level=kwargs.get('log_level', 'INFO'),
@@ -553,8 +558,12 @@ def action_extensions(base_actions: Dict, project_path: str) -> Dict:
         generator: BoardConfigGenerator,
         customer_path: Optional[str],
         list_filter: Optional[str] = None,
+        *,
+        idf_target: Optional[str] = None,
     ) -> None:
-        board_infos = generator.config_generator.scan_board_directories(customer_path)
+        board_infos = generator.config_generator.scan_board_directories(
+            customer_path, idf_target=idf_target,
+        )
         if not board_infos:
             print('⚠️  No boards found!')
             return
@@ -578,7 +587,9 @@ def action_extensions(base_actions: Dict, project_path: str) -> Dict:
         print('ESP Board Manager - Board Listing')
         print('=' * 40)
 
-        _print_grouped_boards(generator, command_args.board_customer_path, command_args.list_filter)
+        _print_grouped_boards(
+            generator, command_args.board_customer_path, command_args.list_filter, idf_target=command_args.idf_target,
+        )
         print('✅ Board listing completed!')
 
     def _resolve_requested_board(generator: BoardConfigGenerator, command_args: BmgrCommandArgs) -> Optional[Dict[str, 'BoardDirectory']]:
@@ -593,7 +604,10 @@ def action_extensions(base_actions: Dict, project_path: str) -> Dict:
             print(f'ℹ️  Resolved board: {direct_info.name}')
             return {direct_info.path: direct_info}
 
-        all_boards = generator.config_generator.scan_board_directories(command_args.board_customer_path)
+        all_boards = generator.config_generator.scan_board_directories(
+            command_args.board_customer_path, idf_target=command_args.idf_target,
+            use_board_targets=not command_args.board_name.isdigit(),
+        )
         try:
             resolved_board = resolve_board_name_or_index(
                 command_args.board_name,
@@ -688,6 +702,8 @@ def action_extensions(base_actions: Dict, project_path: str) -> Dict:
             project_dir=project_dir,
             amend_dir=command_args.amend_dir,
         )
+        entries = getattr(args, 'define_cache_entry', None) or []
+        command_args.idf_target = _idf_target_cache_entry(entries)
 
         try:
             if command_args.new_board:
@@ -700,6 +716,10 @@ def action_extensions(base_actions: Dict, project_path: str) -> Dict:
                 _run_list_boards_command(generator, command_args)
                 return
 
+            command_args.build_dir = getattr(args, 'build_dir', None)
+            index = _cache_entry_index(entries, 'SDKCONFIG_DEFAULTS')
+            if index is not None:
+                command_args.explicit_sdkconfig_defaults = entries[index].partition('=')[2]
             _run_generator_command(generator, command_args, project_dir)
         except KeyboardInterrupt:
             print('⚠️  Operation cancelled by user')
@@ -803,6 +823,11 @@ def action_extensions(base_actions: Dict, project_path: str) -> Dict:
         {
             'names': ['-w', '--writable'],
             'help': 'Generate writable descriptor tables for C-defined runtime nodes',
+            'is_flag': True,
+        },
+        {
+            'names': ['--gen-defines'],
+            'help': 'Generate gen_board_device_defines.h with compile-time device macros',
             'is_flag': True,
         },
         {

@@ -99,21 +99,26 @@ int dev_display_lcd_sub_spi_deinit_with_config(void *device_handle, const dev_di
         ESP_LOGE(TAG, "Failed to get device config");
     }
 
+    esp_err_t ret = cfg ? ESP_OK : ESP_FAIL;
+    esp_err_t err;
     if (lcd_handles->panel_handle) {
-        esp_lcd_panel_del(lcd_handles->panel_handle);
+        err = esp_lcd_panel_del(lcd_handles->panel_handle);
+        ret = ret != ESP_OK ? ret : err;
         lcd_handles->panel_handle = NULL;
     }
 
     if (lcd_handles->io_handle) {
-        esp_lcd_panel_io_del(lcd_handles->io_handle);
+        err = esp_lcd_panel_io_del(lcd_handles->io_handle);
+        ret = ret != ESP_OK ? ret : err;
         lcd_handles->io_handle = NULL;
     }
 
     if (cfg) {
-        esp_board_periph_unref_handle(cfg->sub_cfg.spi.spi_name);
+        err = esp_board_periph_unref_handle(cfg->sub_cfg.spi.spi_name);
+        ret = ret != ESP_OK ? ret : err;
     }
     free(device_handle);
-    return cfg ? 0 : -1;
+    return ret;
 }
 
 int dev_display_lcd_sub_spi_deinit(void *device_handle)

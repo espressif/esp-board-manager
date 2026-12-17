@@ -1,4 +1,4 @@
-version: 0.6.1
+version: 1.0.0-beta1
 description: Non-official board definitions for ESP Board Manager
 url: https://github.com/espressif/esp-board-manager
 documentation: https://github.com/espressif/esp-board-manager/blob/main/esp_friends_boards/README.md
@@ -9,3 +9,7 @@ tags:
   - esp_board_manager
   - esp_friends
   - friends_boards
+
+dependencies:
+  espressif/esp_board_manager:
+    version: ">=0.7.1"

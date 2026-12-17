@@ -64,7 +64,9 @@ int dev_ledc_ctrl_init(void *cfg, int cfg_size, void **device_handle)
     return 0;
 
 cleanup:
-    esp_board_periph_unref_handle(config->ledc_name);
+    if (esp_board_periph_unref_handle(config->ledc_name) != ESP_OK) {
+        *device_handle = ledc_handle;
+    }
     return err;
 }
 
@@ -87,14 +89,23 @@ int dev_ledc_ctrl_deinit(void *device_handle)
     esp_err_t err = ledc_stop(speed_mode, channel, 0);
 
     dev_ledc_ctrl_config_t *cfg = NULL;
-    esp_board_device_get_config_by_handle(device_handle, (void **)&cfg);
-    if (cfg) {
-        esp_board_periph_unref_handle(cfg->ledc_name);
+    esp_err_t cfg_ret = esp_board_device_get_config_by_handle(device_handle, (void **)&cfg);
+    esp_err_t unref_ret = ESP_OK;
+    if (cfg_ret == ESP_OK && cfg != NULL) {
+        unref_ret = esp_board_periph_unref_handle(cfg->ledc_name);
     }
 
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "ledc_stop failed for channel %d: %s", channel, esp_err_to_name(err));
         return err;
+    }
+    if (cfg_ret != ESP_OK || cfg == NULL) {
+        ESP_LOGE(TAG, "Failed to get LEDC control configuration");
+        return cfg_ret != ESP_OK ? cfg_ret : ESP_ERR_INVALID_STATE;
+    }
+    if (unref_ret != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to release LEDC peripheral '%s': %s", cfg->ledc_name, esp_err_to_name(unref_ret));
+        return unref_ret;
     }
 
     ESP_LOGI(TAG, "LEDC control device channel %d deinitialized", channel);

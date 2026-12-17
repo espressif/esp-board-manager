@@ -11,8 +11,9 @@ import os
 import re
 import sys
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
-from typing import Dict, List, Tuple, Optional, Any
+from typing import Dict, List, Tuple, Optional, Any, Iterator, Set
 
 from .utils.logger import LoggerMixin
 from .utils.file_utils import (
@@ -22,7 +23,11 @@ from .utils.file_utils import (
     safe_write_file,
     should_skip_directory,
 )
-from .utils.main_idf_override import collect_main_override_board_paths
+from .utils.main_idf_override import (
+    collect_main_override_board_paths,
+    explicit_idf_target,
+    registry_component_name,
+)
 from .utils.yaml_utils import load_yaml_safe
 from .amend import MANIFEST_FILENAME as AMEND_MANIFEST_FILENAME
 from .settings import BoardManagerConfig
@@ -484,13 +489,30 @@ class ConfigGenerator(LoggerMixin):
         if boards[board_path_abs].chip is None:
             self.logger.debug(f'   Board "{board_name}" has no chip in board_info.yaml')
 
-    def scan_board_directories(self, board_customer_path: Optional[str] = None) -> Dict[str, BoardDirectory]:
+    def _managed_board_components(
+        self, managed_dir: str, replaced_components: Set[str]
+    ) -> Iterator[Tuple[Path, str]]:
+        for component_dir in Path(managed_dir).iterdir():
+            if 'boards' not in component_dir.name or not component_dir.is_dir():
+                continue
+            source = self._component_name_from_path(component_dir)
+            if registry_component_name(source) in replaced_components:
+                self.logger.debug(f'     Skipping managed component {source}: replaced by main override_path')
+                continue
+            yield component_dir, source
+
+    def scan_board_directories(
+        self, board_customer_path: Optional[str] = None, *,
+        idf_target: Optional[str] = None, use_board_targets: bool = False,
+    ) -> Dict[str, BoardDirectory]:
         """Scan all board directories and return them with source metadata.
 
         Returns a dict keyed by the board directory's resolved path. Same board names
         from different directories are all kept; insertion order is scan priority.
         Callers that need the path read ``info.path``; grouping uses ``info.source``
         and ``info.source_type``. A bare board name selects the last scanned match.
+        Named selections can evaluate manifest conditions against each candidate's
+        chip when the user has not supplied an explicit target.
         """
         all_boards: Dict[str, BoardDirectory] = {}
 
@@ -498,41 +520,58 @@ class ConfigGenerator(LoggerMixin):
         project_root = self.get_project_root()
 
         if project_root:
+            # Resolve the local component sources before scanning the managed cache.
+            root = Path(project_root)
+            target = explicit_idf_target(idf_target)
+            use_board_targets = use_board_targets and target is None
+            override_entries, override_missing, replaced_components = collect_main_override_board_paths(
+                root, idf_target=target, defer_target=use_board_targets,
+            )
+
+            @lru_cache(maxsize=None)
+            def overrides_for_chip(chip: Optional[str]) -> Tuple[Set[Tuple[str, Path]], Set[str]]:
+                paths, _, replaced = collect_main_override_board_paths(root, idf_target=chip)
+                return set(paths), replaced
+
             managed_components_dir = os.path.join(project_root, 'managed_components')
             if os.path.exists(managed_components_dir):
                 self.logger.info(f'   Scanning managed components boards: {_resolved_log_path(managed_components_dir)}')
                 try:
-                    for d in os.listdir(managed_components_dir):
-                        subdir_path = os.path.join(managed_components_dir, d)
-                        if os.path.isdir(subdir_path) and 'boards' in d:
-                            source = self._component_name_from_path(Path(d))
-                            self.logger.debug(f'     Found potential board component in managed_components: {d}')
+                    for component_dir, source in self._managed_board_components(managed_components_dir, replaced_components):
+                        component_name = component_dir.name
+                        component_path = str(component_dir)
+                        self.logger.debug(f'     Found potential board component in managed_components: {component_name}')
 
-                            if self._is_board_directory(subdir_path):
-                                board_name = d
-                                if self.is_valid_board_name(board_name):
-                                    self._record_board_directory(
-                                        all_boards, board_name, subdir_path, 'component', source
-                                    )
-                                    self.logger.debug(f'     Found single board in managed_components: {board_name}')
-                                else:
-                                    self.logger.warning(
-                                        f'⚠️  Skipping board with invalid name "{board_name}". Board names must contain only letters, numbers, and underscores.'
-                                    )
-                            else:
-                                managed_boards = self._scan_all_directories_for_board_infos(
-                                    subdir_path,
-                                    f'component (managed: {d})',
-                                    max_depth=3,
-                                    source='component',
-                                    source_name=source,
+                        if self._is_board_directory(component_path):
+                            if self.is_valid_board_name(component_name):
+                                self._record_board_directory(
+                                    all_boards, component_name, component_path, 'component', source
                                 )
-                                for info in managed_boards.values():
-                                    self._record_board_directory(
-                                        all_boards, info.name, info.path, info.source_type, info.source
-                                    )
+                                self.logger.debug(f'     Found single board in managed_components: {component_name}')
+                            else:
+                                self.logger.warning(
+                                    f'⚠️  Skipping board with invalid name "{component_name}". '
+                                    'Board names must contain only letters, numbers, and underscores.'
+                                )
+                        else:
+                            managed_boards = self._scan_all_directories_for_board_infos(
+                                component_path,
+                                f'component (managed: {component_name})',
+                                max_depth=3,
+                                source='component',
+                                source_name=source,
+                            )
+                            for info in managed_boards.values():
+                                self._record_board_directory(
+                                    all_boards, info.name, info.path, info.source_type, info.source
+                                )
                 except Exception as e:
                     self.logger.debug(f'Error scanning managed_components: {e}')
+                if use_board_targets and override_entries:
+                    for path, info in list(all_boards.items()):
+                        _, replaced = overrides_for_chip(info.chip)
+                        if registry_component_name(info.source) in replaced:
+                            del all_boards[path]
 
             # 2.1 Scan project component board directories. These are scanned
             # after managed_components so local project boards override managed
@@ -550,12 +589,6 @@ class ConfigGenerator(LoggerMixin):
                     self._record_board_directory(all_boards, info.name, info.path, info.source_type, info.source)
 
             # 2.2 main/idf_component.yml local overrides for board-named dependencies.
-            try:
-                override_entries, override_missing = collect_main_override_board_paths(Path(project_root))
-            except Exception as e:
-                self.logger.debug(f'Error collecting main idf_component override board paths: {e}')
-                override_entries, override_missing = [], []
-
             for dep_name, raw_path in override_missing:
                 self.logger.warning(
                     f'⚠️  main idf_component: board-style dependency "{dep_name}" override path '
@@ -567,6 +600,7 @@ class ConfigGenerator(LoggerMixin):
             mgr_root = self.root_dir.resolve()
             for dep_name, abs_p in override_entries:
                 abs_path = _resolved_log_path(abs_p)
+                source = registry_component_name(dep_name)
                 try:
                     if abs_p.resolve() == mgr_root:
                         self.logger.debug(
@@ -579,7 +613,11 @@ class ConfigGenerator(LoggerMixin):
                 if self._is_board_directory(abs_path):
                     board_name = os.path.basename(abs_path)
                     if self.is_valid_board_name(board_name):
-                        self._record_board_directory(all_boards, board_name, abs_path, 'component', dep_name)
+                        if use_board_targets:
+                            paths, _ = overrides_for_chip(_read_board_chip(abs_path))
+                            if (dep_name, abs_p) not in paths:
+                                continue
+                        self._record_board_directory(all_boards, board_name, abs_path, 'component', source)
                         self.logger.debug(f'Found single board (main override): {board_name}')
                     else:
                         self.logger.warning(
@@ -592,9 +630,13 @@ class ConfigGenerator(LoggerMixin):
                         f'main override ({dep_name})',
                         max_depth=3,
                         source='component',
-                        source_name=dep_name,
+                        source_name=source,
                     )
                     for info in main_override_boards.values():
+                        if use_board_targets:
+                            paths, _ = overrides_for_chip(info.chip or _read_board_chip(info.path))
+                            if (dep_name, abs_p) not in paths:
+                                continue
                         self._record_board_directory(all_boards, info.name, info.path, info.source_type, info.source)
 
         # 3. Scan customer boards directories if provided. ``board_customer_path``
@@ -649,6 +691,8 @@ class ConfigGenerator(LoggerMixin):
         self,
         board_name: str,
         board_customer_path: Optional[str] = None,
+        *,
+        idf_target: Optional[str] = None,
     ) -> List[AutoAmendDirectory]:
         """Return auto-amend directories for ``board_name``, ordered low->high priority.
 
@@ -670,6 +714,9 @@ class ConfigGenerator(LoggerMixin):
 
         project_root = self.get_project_root()
         if project_root:
+            override_entries, _, replaced_components = collect_main_override_board_paths(
+                Path(project_root), idf_target=idf_target,
+            )
             components_dir = os.path.join(project_root, 'components')
             if os.path.exists(components_dir):
                 self._scan_auto_amend_root(components_dir, board_name, 'component', results, seen)
@@ -677,21 +724,14 @@ class ConfigGenerator(LoggerMixin):
             managed_components_dir = os.path.join(project_root, 'managed_components')
             if os.path.exists(managed_components_dir):
                 try:
-                    for d in os.listdir(managed_components_dir):
-                        subdir_path = os.path.join(managed_components_dir, d)
-                        if os.path.isdir(subdir_path) and 'boards' in d:
-                            self._scan_auto_amend_root(
-                                subdir_path, board_name, f'component (managed: {d})', results, seen
-                            )
+                    for component_dir, _ in self._managed_board_components(managed_components_dir, replaced_components):
+                        self._scan_auto_amend_root(
+                            str(component_dir), board_name, f'component (managed: {component_dir.name})', results, seen
+                        )
                 except Exception as e:
                     self.logger.debug(f'Error scanning managed_components for auto-amend: {e}')
 
             # main/idf_component.yml board-style overrides.
-            try:
-                override_entries, _override_missing = collect_main_override_board_paths(Path(project_root))
-            except Exception as e:
-                self.logger.debug(f'Error collecting main override paths for auto-amend: {e}')
-                override_entries = []
             for dep_name, abs_p in override_entries:
                 self._scan_auto_amend_root(
                     str(abs_p), board_name, f'main override ({dep_name})', results, seen

@@ -963,7 +963,7 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(data['boards']['outside_review']['candidate_count'], 2)
         self.assertEqual(data['boards']['outside_review']['possible_known_count'], 1)
 
-    def test_reviewed_badge_counts_approved_boards_and_keeps_new_candidates_pending(self):
+    def test_badge_counts_new_models_automatically_and_keeps_reviewed_aliases(self):
         def source(repo, name):
             return {'repository': repo, 'path': 'boards/' + name, 'revision': 'sha',
                     'url': 'https://github.com/' + repo + '/tree/sha/boards/' + name}
@@ -990,13 +990,13 @@ class CollectorTests(unittest.TestCase):
             report = (Path(directory) / 'README.md').read_text()
             badge = (Path(directory) / 'supported-boards.svg').read_text()
         self.assertEqual(data['boards']['count'], 4)
-        self.assertEqual(data['boards']['approved_count'], 2)
+        self.assertEqual(data['boards']['approved_count'], 3)
         self.assertEqual(data['boards']['decision_summary']['aliased_count'], 1)
-        self.assertEqual(data['boards']['decision_summary']['pending_count'], 1)
-        self.assertIn('Supported boards: 2', badge)
-        self.assertIn('支持板卡（已审阅）: **2**', report)
-        self.assertIn('Approved additional boards / 已确认的范围外板卡', report)
-        self.assertIn('Confirmed aliases / 已确认的同型号来源', report)
+        self.assertEqual(data['boards']['decision_summary']['pending_count'], 0)
+        self.assertIn('Supported boards: 3', badge)
+        self.assertIn('适配的板卡: **3**', report)
+        self.assertIn('Counted models / 已计入型号', report)
+        self.assertIn('Merged sources / 已归并来源', report)
         self.assertIn('Pending review / 待审候选', report)
         self.assertNotIn('approved_count', boards)
 

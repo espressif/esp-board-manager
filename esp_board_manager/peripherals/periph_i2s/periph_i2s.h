@@ -55,6 +55,8 @@ typedef struct {
  *
  *         This function initializes an I2S peripheral using the provided configuration structure.
  *         It sets up the I2S controller with the specified mode, role, and direction.
+ *         A non-NULL output on error records incomplete rollback for BMGR.
+ *         It cannot be used as a channel handle.
  *
  * @param[in]   cfg            Pointer to periph_i2s_config_t configuration structure
  * @param[in]   cfg_size       Size of the configuration structure
@@ -69,7 +71,7 @@ int periph_i2s_init(void *cfg, int cfg_size, void **periph_handle);
 /**
  * @brief  Deinitialize the I2S peripheral
  *
- *         This function deinitializes the I2S peripheral and frees the allocated resources.
+ *         If cleanup fails, restart before opening either direction on this I2S port again.
  *
  * @param[in]  periph_handle  Handle returned by periph_i2s_init
  *

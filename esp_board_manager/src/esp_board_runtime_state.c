@@ -21,7 +21,11 @@ static const char *TAG = "BOARD_RUNTIME";
 typedef struct esp_board_runtime_init_mark {
     struct esp_board_runtime_init_mark *next;
     const char                         *name;          /*!< Points at descriptor name (flash) */
+    esp_board_cleanup_failure_t         failure;       /*!< Terminal cleanup error, cleared only at restart */
     void                               *bound_deinit;  /*!< Cleanup bound to the driver init attempt */
+#if CONFIG_ESP_BOARD_DEV_POWER_CTRL_SUPPORT
+    esp_board_runtime_power_state_t  power_state;   /*!< Power state for this instance */
+#endif                                              /* CONFIG_ESP_BOARD_DEV_POWER_CTRL_SUPPORT */
 } esp_board_runtime_init_mark_t;
 
 static esp_board_runtime_prepare_state_t s_prepare_state = ESP_BOARD_RUNTIME_UNPREPARED;
@@ -681,7 +685,8 @@ static esp_err_t validate_device_dependency_graph(size_t device_count)
         while (true) {
             size_t current_index = stack[depth];
             const esp_board_device_desc_t *current = devices[current_index];
-            if (next_dependencies[depth] >= current->depends_on_num) {
+            size_t edge_count = current->depends_on_num + (current->power_ctrl_device ? 1 : 0);
+            if (next_dependencies[depth] >= edge_count) {
                 states[current_index] = 2;
                 if (depth == 0) {
                     break;
@@ -690,7 +695,10 @@ static esp_err_t validate_device_dependency_graph(size_t device_count)
                 continue;
             }
 
-            const char *dependency_name = current->depends_on[next_dependencies[depth]++];
+            size_t edge_index = next_dependencies[depth]++;
+            const char *dependency_name = edge_index < current->depends_on_num
+                                              ? current->depends_on[edge_index]
+                                              : current->power_ctrl_device;
             size_t dependency_index = 0;
             while (dependency_index < device_count &&
                    strcmp(devices[dependency_index]->name, dependency_name) != 0) {
@@ -1171,6 +1179,49 @@ bool esp_board_runtime_is_initialized(const char *name)
     return marked;
 }
 
+void esp_board_runtime_mark_failed(const char *name, esp_board_cleanup_failure_t failure)
+{
+    if (esp_board_runtime_lock() != ESP_OK) {
+        return;
+    }
+    esp_board_runtime_init_mark_t **link = find_init_mark_link(name);
+    if (link != NULL) {
+        (*link)->failure = failure;
+        (*link)->bound_deinit = NULL;
+    }
+    esp_board_runtime_unlock();
+    ESP_LOGE(TAG, "Cleanup incomplete for %s; restart required", name);
+}
+
+esp_board_cleanup_failure_t esp_board_runtime_get_failure(const char *name)
+{
+    esp_board_cleanup_failure_t failure = ESP_BOARD_CLEANUP_OK;
+    if (name && esp_board_runtime_lock() == ESP_OK) {
+        esp_board_runtime_init_mark_t **link = find_init_mark_link(name);
+        if (link != NULL) {
+            failure = (*link)->failure;
+        }
+        esp_board_runtime_unlock();
+    }
+    return failure;
+}
+
+bool esp_board_runtime_has_cleanup_failure(void)
+{
+    if (esp_board_runtime_lock() != ESP_OK) {
+        return true;
+    }
+    bool failed = false;
+    for (esp_board_runtime_init_mark_t *mark = s_init_marks; mark; mark = mark->next) {
+        if (mark->failure != ESP_BOARD_CLEANUP_OK) {
+            failed = true;
+            break;
+        }
+    }
+    esp_board_runtime_unlock();
+    return failed;
+}
+
 esp_err_t esp_board_runtime_set_initialized_unlocked(const char *name, bool initialized)
 {
     ESP_BOARD_RETURN_ON_FALSE(name, ESP_BOARD_ERR_MANAGER_INVALID_ARG, TAG, "Invalid args");
@@ -1256,6 +1307,32 @@ void *esp_board_runtime_get_bound_deinit(const char *name)
     esp_board_runtime_unlock();
     return fn;
 }
+
+#if CONFIG_ESP_BOARD_DEV_POWER_CTRL_SUPPORT
+esp_board_runtime_power_state_t esp_board_runtime_get_power_state(const char *name)
+{
+    esp_board_runtime_power_state_t state = ESP_BOARD_POWER_UNBOUND;
+    if (name != NULL && esp_board_runtime_lock() == ESP_OK) {
+        esp_board_runtime_init_mark_t **link = find_init_mark_link(name);
+        if (link != NULL) {
+            state = (*link)->power_state;
+        }
+        esp_board_runtime_unlock();
+    }
+    return state;
+}
+
+void esp_board_runtime_set_power_state(const char *name, esp_board_runtime_power_state_t state)
+{
+    if (name != NULL && esp_board_runtime_lock() == ESP_OK) {
+        esp_board_runtime_init_mark_t **link = find_init_mark_link(name);
+        if (link != NULL) {
+            (*link)->power_state = state;
+        }
+        esp_board_runtime_unlock();
+    }
+}
+#endif  /* CONFIG_ESP_BOARD_DEV_POWER_CTRL_SUPPORT */
 
 void esp_board_runtime_test_reset(void)
 {

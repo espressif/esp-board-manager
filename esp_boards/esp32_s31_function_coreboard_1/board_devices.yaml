@@ -39,6 +39,7 @@ devices:
         gain: 6                 # NS4150B gain in dB (per datasheet typical value)
         active_level: 1
       - i2s_name: i2s_audio_out
+        clk_src: I2S_CLK_SRC_APLL
       - i2c_name: i2c_master
         address: 0x30           # ES8311 7-bit 0x18 << 1
         frequency: 400000
@@ -56,6 +57,7 @@ devices:
         label: [FC, RE]
     peripherals:
       - i2s_name: i2s_audio_in
+        clk_src: I2S_CLK_SRC_APLL
       - i2c_name: i2c_master
         address: 0x30
         frequency: 400000

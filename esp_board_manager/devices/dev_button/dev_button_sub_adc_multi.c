@@ -5,6 +5,7 @@
  * See LICENSE file for details.
  */
 
+#include <stdbool.h>
 #include <string.h>
 #include "esp_log.h"
 #include "esp_board_periph.h"
@@ -16,11 +17,13 @@
 #include "button_adc.h"
 
 static const char *TAG = "DEV_BUTTON_SUB_ADC_MULTI";
+static uint8_t s_adc_multi_rollback_failed_handle;
 
 int dev_button_sub_adc_multi_init(void *cfg, int cfg_size, void **device_handle)
 {
     // Get ADC handle from board manager periph
     const dev_button_config_t *config = (const dev_button_config_t *)cfg;
+    bool rollback_failed = false;
     periph_adc_handle_t *adc_periph_handle = NULL;
     esp_err_t ret = esp_board_periph_ref_handle(config->sub_cfg.adc.adc_name, (void **)&adc_periph_handle);
     if (ret != ESP_OK || adc_periph_handle == NULL) {
@@ -94,7 +97,9 @@ int dev_button_sub_adc_multi_init(void *cfg, int cfg_size, void **device_handle)
             ESP_LOGE(TAG, "Failed to create ADC button %d: %s", i, esp_err_to_name(ret));
             // Clean up previously created buttons
             for (size_t j = 0; j < i; j++) {
-                iot_button_delete(button_handles->button_handles[j]);
+                if (iot_button_delete(button_handles->button_handles[j]) != ESP_OK) {
+                    rollback_failed = true;
+                }
                 button_handles->button_handles[j] = NULL;
             }
             free(button_handles);
@@ -106,7 +111,12 @@ int dev_button_sub_adc_multi_init(void *cfg, int cfg_size, void **device_handle)
     return 0;
 
 cleanup:
-    esp_board_periph_unref_handle(config->sub_cfg.adc.adc_name);
+    if (esp_board_periph_unref_handle(config->sub_cfg.adc.adc_name) != ESP_OK) {
+        rollback_failed = true;
+    }
+    if (rollback_failed) {
+        *device_handle = &s_adc_multi_rollback_failed_handle;
+    }
     return -1;
 }
 
@@ -119,25 +129,32 @@ int dev_button_sub_adc_multi_deinit(void *device_handle)
 
     // Deinitialize all buttons
     dev_button_handles_t *button_handles = (dev_button_handles_t *)device_handle;
+    esp_err_t ret = ESP_OK;
+    esp_err_t err;
     for (size_t i = 0; i < button_handles->num_buttons; i++) {
         if (button_handles->button_handles[i]) {
-            iot_button_delete(button_handles->button_handles[i]);
+            err = iot_button_delete(button_handles->button_handles[i]);
+            ret = ret != ESP_OK ? ret : err;
             button_handles->button_handles[i] = NULL;
         }
     }
 
     // Unreference ADC peripheral handle
     dev_button_config_t *cfg = NULL;
-    esp_err_t ret = esp_board_device_get_config_by_handle(device_handle, (void **)&cfg);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to get button config: %s", esp_err_to_name(ret));
+    err = esp_board_device_get_config_by_handle(device_handle, (void **)&cfg);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to get button config: %s", esp_err_to_name(err));
+        ret = ret != ESP_OK ? ret : err;
     }
     if (cfg && cfg->sub_cfg.adc.adc_name) {
-        esp_board_periph_unref_handle(cfg->sub_cfg.adc.adc_name);
+        err = esp_board_periph_unref_handle(cfg->sub_cfg.adc.adc_name);
+        ret = ret != ESP_OK ? ret : err;
     }
     free(device_handle);
-    ESP_LOGI(TAG, "Successfully deinitialized ADC multi button(s)");
-    return ret == ESP_OK ? 0 : -1;
+    if (ret == ESP_OK) {
+        ESP_LOGI(TAG, "Successfully deinitialized ADC multi button(s)");
+    }
+    return ret;
 }
 
 ESP_BOARD_SUBTYPE_ENTRY_IMPLEMENT(button, adc_multi, dev_button_sub_adc_multi_init, dev_button_sub_adc_multi_deinit);

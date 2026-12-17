@@ -115,7 +115,7 @@ revision 差异文件沿用 amend 的 YAML 合并规则，见 :doc:`/create-boar
 * 替换初始化和反初始化函数：``esp_board_device_set_ops``、``esp_board_periph_set_ops``。
 * 恢复配置或函数：对应的 ``restore_config``、``restore_ops`` API。
 
-资源正在初始化或尚未释放时，修改和恢复操作会返回 ``ESP_ERR_INVALID_STATE``。init 失败且资源已清理时，可以重试 init。init 失败并留下非空句柄时，该资源后续 init/deinit 都会被拒绝；正常初始化成功后 deinit 失败，则可重试 deinit。具体场景见 :ref:`bmgr-init-failure`。
+资源正在初始化或尚未释放时，修改和恢复操作会返回 ``ESP_ERR_INVALID_STATE``。init 失败且资源已清理时，可以重试 init。若初始化回滚不完整或最后一次释放时清理失败，BMGR 会拒绝该资源后续的 init 和 deinit，直到系统重启。具体场景见 :ref:`bmgr-init-failure`。
 
 ``override_config`` 会复制配置结构体，但不会复制结构体指针字段所引用的数据。这些数据在覆盖有效期间必须保持有效。完整 API 规则见 :doc:`/programming-guide/advanced-runtime`。
 

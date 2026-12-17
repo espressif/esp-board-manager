@@ -17,7 +17,7 @@ Workflow
 Open the Web Configurator
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-Visit https://board-manager.espressif.com/ in the browser to reach the main page.
+Visit https://board-manager.espressif.com/en/configurator in the browser to reach the main page.
 
 Fill in Basic Information
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

@@ -110,8 +110,11 @@ int dev_display_lcd_sub_rgb_deinit_with_config(void *device_handle, const dev_di
 
     dev_display_lcd_handles_t *lcd_handles = (dev_display_lcd_handles_t *)device_handle;
 
+    esp_err_t ret = cfg ? ESP_OK : ESP_FAIL;
+    esp_err_t err;
     if (lcd_handles->panel_handle) {
-        esp_lcd_panel_del(lcd_handles->panel_handle);
+        err = esp_lcd_panel_del(lcd_handles->panel_handle);
+        ret = ret != ESP_OK ? ret : err;
         lcd_handles->panel_handle = NULL;
     }
 
@@ -121,12 +124,13 @@ int dev_display_lcd_sub_rgb_deinit_with_config(void *device_handle, const dev_di
                                                                  lcd_handles->rgb_user_fbs);
         if (release_ret != 0) {
             ESP_LOGW(TAG, "Failed to release RGB user frame buffers: %d", release_ret);
+            ret = ret != ESP_OK ? ret : release_ret;
         }
     }
 #endif  /* ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0) */
 
     free(device_handle);
-    return 0;
+    return ret;
 }
 
 int dev_display_lcd_sub_rgb_deinit(void *device_handle)

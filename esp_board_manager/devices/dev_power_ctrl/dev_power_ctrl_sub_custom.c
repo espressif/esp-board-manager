@@ -16,27 +16,32 @@
 
 static const char *TAG = "DEV_POWER_CTRL_SUB_CUSTOM";
 
-static void dev_power_ctrl_sub_custom_unref_peripherals(void *device_handle)
+static int dev_power_ctrl_sub_custom_unref_peripherals(void *device_handle)
 {
     dev_power_ctrl_config_t *cfg = NULL;
-    if (esp_board_device_get_config_by_handle(device_handle, (void **)&cfg) != 0 || cfg == NULL) {
-        return;
+    esp_err_t cfg_ret = esp_board_device_get_config_by_handle(device_handle, (void **)&cfg);
+    if (cfg_ret != ESP_OK || cfg == NULL) {
+        ESP_LOGE(TAG, "Failed to get custom power control configuration");
+        return cfg_ret != ESP_OK ? cfg_ret : -1;
     }
 
     const dev_power_ctrl_custom_sub_config_t *custom_cfg = &cfg->sub_cfg.custom;
     if (custom_cfg->periph_names == NULL) {
-        return;
+        return 0;
     }
 
+    int ret = 0;
     for (uint8_t i = 0; i < custom_cfg->periph_count; i++) {
         if (custom_cfg->periph_names[i] == NULL) {
             continue;
         }
-        int ret = esp_board_periph_unref_handle(custom_cfg->periph_names[i]);
-        if (ret != 0) {
-            ESP_LOGE(TAG, "Failed to unref peripheral %s: %d", custom_cfg->periph_names[i], ret);
+        int err = esp_board_periph_unref_handle(custom_cfg->periph_names[i]);
+        if (err != 0) {
+            ESP_LOGE(TAG, "Failed to unref peripheral %s: %d", custom_cfg->periph_names[i], err);
+            ret = ret != 0 ? ret : err;
         }
     }
+    return ret;
 }
 
 static int dev_power_ctrl_sub_custom_power_control(void *dev_handle, const char *device_name, bool power_on)
@@ -86,10 +91,17 @@ int dev_power_ctrl_sub_custom_init(void *cfg, int cfg_size, void **device_handle
         int ret = esp_board_periph_ref_handle(custom_cfg->periph_names[i], &periph_handle);
         if (ret != 0) {
             ESP_LOGE(TAG, "Failed to ref peripheral %s: %d", custom_cfg->periph_names[i], ret);
+            bool rollback_failed = false;
             for (uint8_t j = 0; j < i; j++) {
-                esp_board_periph_unref_handle(custom_cfg->periph_names[j]);
+                if (esp_board_periph_unref_handle(custom_cfg->periph_names[j]) != 0) {
+                    rollback_failed = true;
+                }
             }
-            free(handle);
+            if (rollback_failed) {
+                *device_handle = handle;
+            } else {
+                free(handle);
+            }
             return -1;
         }
     }
@@ -98,10 +110,17 @@ int dev_power_ctrl_sub_custom_init(void *cfg, int cfg_size, void **device_handle
         int ret = ops->init(config, &handle->custom_context);
         if (ret != 0) {
             ESP_LOGE(TAG, "Custom power controller '%s' init failed: %d", config->name, ret);
+            bool rollback_failed = false;
             for (uint8_t i = 0; i < custom_cfg->periph_count; i++) {
-                esp_board_periph_unref_handle(custom_cfg->periph_names[i]);
+                if (esp_board_periph_unref_handle(custom_cfg->periph_names[i]) != 0) {
+                    rollback_failed = true;
+                }
             }
-            free(handle);
+            if (rollback_failed) {
+                *device_handle = handle;
+            } else {
+                free(handle);
+            }
             return ret;
         }
     }
@@ -127,7 +146,7 @@ int dev_power_ctrl_sub_custom_deinit(void *device_handle)
             return ret;
         }
     }
-    dev_power_ctrl_sub_custom_unref_peripherals(device_handle);
+    ret = dev_power_ctrl_sub_custom_unref_peripherals(device_handle);
     free(handle);
     return ret;
 }

@@ -1,5 +1,9 @@
 # Example board_devices.yaml configuration for LCD Display device
-# This shows how to integrate the LCD display device with DSI and SPI sub device into a board configuration
+# Optional x_gap and y_gap are pixel offsets (0 to 65535) in the final display orientation.
+# If both are 0, BMGR leaves the panel driver's existing offset unchanged.
+# Optional refresh constraints apply to all interfaces. Each alignment must be a positive
+# integer that divides the corresponding resolution. The application aligns the window
+# before rendering and decides whether to synchronize transfers with the TE signal.
 
 # Example LCD Display device with DSI sub device configuration
 - name: display_lcd          # The name of the device, must be unique
@@ -10,6 +14,14 @@
   dependencies:
     espressif/esp_lcd_generic: "*"  # [TO_BE_CONFIRMED] Component dependency for the LCD chip
   config:
+    x_gap: 0                            # X offset in panel memory after swap_xy
+    y_gap: 0                            # Y offset in panel memory after swap_xy
+    area_align_x: 1                     # X start and width in multiples of this many pixels (default: 1)
+    area_align_y: 1                     # Y start and height in multiples of this many pixels (default: 1)
+    te_gpio_num: -1                     # [IO] Panel TE signal input (default: -1, not connected)
+    swap_xy: false                      # Swap axes if supported by the panel driver
+    mirror_y: false                     # Mirror the Y axis if supported
+    mirror_x: false                     # Mirror the X axis if supported
     invert_color: false  # Invert color flag (default: false)
     need_reset: true                          # Whether to reset the LCD panel during initialization (default: true)
     reset_gpio_num: 27                        # [IO] GPIO pin for reset signal (use -1 if RST not from SoC)
@@ -21,7 +33,7 @@
     # Valid values:
     # - LCD_RGB_DATA_ENDIAN_BIG
     # - LCD_RGB_DATA_ENDIAN_LITTLE
-    bits_per_pixel: 24                        # [TO_BE_CONFIRMED] Bits per pixel (24bpp, RGB888)
+    bits_per_pixel: 16                        # [TO_BE_CONFIRMED] Bits per pixel (default: derived from dpi_config color format, 16 for RGB565)
     frame_format: RGB565_LE                   # Application frame-buffer format; keep consistent with dpi_config pixel format
     reset_active_high: 0                      # Reset pin active level (0 = active low)
 
@@ -84,6 +96,11 @@
   dependencies:
     espressif/esp_lcd_generic: "*"  # [TO_BE_CONFIRMED] Component dependency for the LCD chip
   config:
+    x_gap: 0                            # X offset in panel memory after swap_xy
+    y_gap: 0                            # Y offset in panel memory after swap_xy
+    area_align_x: 1                     # X start and width in multiples of this many pixels (default: 1)
+    area_align_y: 1                     # Y start and height in multiples of this many pixels (default: 1)
+    te_gpio_num: -1                     # [IO] Panel TE signal input (default: -1, not connected)
     swap_xy: false
     mirror_y: false
     mirror_x: false
@@ -142,6 +159,11 @@
   sub_type: rgb
   chip: generic_rgb
   config:
+    x_gap: 0                            # X offset in panel memory after swap_xy
+    y_gap: 0                            # Y offset in panel memory after swap_xy
+    area_align_x: 1                     # X start and width in multiples of this many pixels (default: 1)
+    area_align_y: 1                     # Y start and height in multiples of this many pixels (default: 1)
+    te_gpio_num: -1                     # [IO] Panel TE signal input (default: -1, not connected)
     swap_xy: false                      # Swap X/Y coordinates in esp_lcd_panel_swap_xy() after panel init
     mirror_y: false                     # Mirror panel output on Y axis after panel init
     mirror_x: false                     # Mirror panel output on X axis after panel init
@@ -212,6 +234,11 @@
     espressif/esp_lcd_panel_io_additions: "*"  # Provides esp_lcd_new_panel_io_3wire_spi()
     espressif/esp_lcd_generic: "*"             # [TO_BE_CONFIRMED] Replace with the real LCD chip component
   config:
+    x_gap: 0                            # X offset in panel memory after swap_xy
+    y_gap: 0                            # Y offset in panel memory after swap_xy
+    area_align_x: 1                     # X start and width in multiples of this many pixels (default: 1)
+    area_align_y: 1                     # Y start and height in multiples of this many pixels (default: 1)
+    te_gpio_num: -1                     # [IO] Panel TE signal input (default: -1, not connected)
     swap_xy: false                      # Swap X/Y coordinates after panel init if the chip driver supports it
     mirror_y: false                     # Mirror panel output on Y axis after panel init if supported
     mirror_x: false                     # Mirror panel output on X axis after panel init if supported
@@ -312,6 +339,11 @@
   dependencies:
     espressif/esp_lcd_ili9341: "*"        # [TO_BE_CONFIRMED]
   config:
+    x_gap: 0                            # X offset in panel memory after swap_xy
+    y_gap: 0                            # Y offset in panel memory after swap_xy
+    area_align_x: 1                     # X start and width in multiples of this many pixels (default: 1)
+    area_align_y: 1                     # Y start and height in multiples of this many pixels (default: 1)
+    te_gpio_num: -1                     # [IO] Panel TE signal input (default: -1, not connected)
     swap_xy: false
     mirror_y: false
     mirror_x: false
@@ -373,6 +405,11 @@
   dependencies:
     espressif/esp_lcd_generic: "*"  # [TO_BE_CONFIRMED] Component dependency for the LCD chip
   config:
+    x_gap: 0                            # X offset in panel memory after swap_xy
+    y_gap: 0                            # Y offset in panel memory after swap_xy
+    area_align_x: 1                     # X start and width in multiples of this many pixels (default: 1)
+    area_align_y: 1                     # Y start and height in multiples of this many pixels (default: 1)
+    te_gpio_num: -1                     # [IO] Panel TE signal input (default: -1, not connected)
     swap_xy: false
     mirror_y: false
     mirror_x: false

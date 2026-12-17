@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.0.0-beta1
+
+### Features
+
+- Added support for project-root `board_manager.defaults.<board_name>` files. When `idf.py` creates `sdkconfig` for the selected board, this file takes precedence over generated and environment defaults. Explicit `-D SDKCONFIG_DEFAULTS` entries have the highest priority.
+- Added optional `mic_coord` to `audio_codec` capture devices. Each position is specified in meters and associated with a one-based `adc_cfg.label` entry. Applications can read the coordinates through `esp_board_manager_get_device_config()` and match them to the codec's PCM channel layout.
+- Added `--gen-defines` to generate `gen_board_device_defines.h` with compile-time macros for device presence and selected parameters. Only devices and parameter values common to the base board and every revision are exported.
+- Added optional `x_gap` and `y_gap` to `display_lcd` for panels whose visible area starts at an offset in display memory. Specify the offsets in pixels for the configured orientation. If both values are zero or omitted, BMGR preserves the panel factory's settings.
+- Added optional `area_align_x`, `area_align_y`, and `te_gpio_num` fields to `display_lcd` for partial-refresh alignment and TE signal wiring. The LVGL example and test app apply the configured alignment before rendering. Regenerate board configurations with `idf.py bmgr -b <board>` and rebuild after upgrading.
+
+### Bug Fixes
+
+- Switching boards now preserves `CMakeCache.txt` so `idf.py fullclean` and `idf.py set-target` still work. BMGR stops builds that would reuse a build directory configured for a different chip.
+- DSI displays now honor `mirror_x`, `mirror_y`, and `swap_xy` when supported by the panel driver. The LVGL example leaves DSI orientation to the panel driver to avoid applying a second rotation.
+- On ESP-IDF 6.1 and later, releasing the last reference to a native GPIO output clears the reservation acquired during initialization. The pin keeps its current output level, direction and pulls.
+- When a local board package override applies, board discovery and automatic amendments skip the managed copy of that component. Boards with the same name from other sources remain available.
+- The test console now reports `FAIL` for `fs.fat` when device initialization, file verification, directory listing or device cleanup fails. The test uses the configured FAT mount point.
+- When reselecting a board, BMGR respects target-specific defaults such as `sdkconfig.defaults.esp32s3` and explicit `-D SDKCONFIG_DEFAULTS` paths cached in the selected build directory.
+- When switching boards, a previous build target no longer hides local board packages for the new chip. Explicit target constraints still apply. A short override name also works with the matching fully qualified board selector.
+- If a device or peripheral fails during final cleanup, BMGR reports the error and blocks further use of that instance until restart. Discard borrowed handles when cleanup starts. A dependency check that rejects deinitialization before cleanup leaves the instance usable.
+- Device adapters now propagate driver-delete and peripheral-release errors during cleanup, including FAT SDMMC/SPI unmount failures and I2S channel deletion failures. Incomplete I2S cleanup prevents new channel initialization on the same port until restart.
+- If automatic power-on fails, rollback succeeds and the driver starts, subsequent init calls retry power-on until it succeeds. After a successful explicit power-off, the next init requests power again unless the application has already restored it.
+- Shared power controllers stay active until their last user releases them. A device that lists the same controller in `power_ctrl_device` and `depends_on` now holds a single reference, regardless of initialization and cleanup order.
+- For `gpio_expander`, read `expander_handle` from the returned `dev_gpio_expander_handles_t *` before calling the IO expander driver. The original single-pointer layout remains readable by older board packages.
+- GPIO expander configuration now rejects invalid I2C write addresses, duplicate or conflicting pins, and missing or invalid output values. Provide one level per output pin and, when specified, one mode per output pin.
+
+### Modifications
+
+- Raised the minimum `esp_boards` version to `1.0.0-beta1`.
+
 ## 0.7.6
 
 ### Features

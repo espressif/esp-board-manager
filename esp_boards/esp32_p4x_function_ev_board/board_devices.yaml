@@ -28,12 +28,12 @@ devices:
     config:
       dac_enabled: true
       sys_cfg:
-        no_mclk: true
+        no_mclk: false
       dac_cfg:
         ref_enable: true
     peripherals:
       - pa_name: gpio_pa_control
-        gain: 6
+        gain: 4.1  # dB, NS4150B with RIN=150k (Av = 240k/150k = 1.6 V/V ≈ 4.08 dB)
         active_level: 1
       # I2S interface for audio output
       - i2s_name: i2s_audio_out
@@ -49,7 +49,7 @@ devices:
     config:
       adc_enabled: true
       sys_cfg:
-        no_mclk: true
+        no_mclk: false
       adc_cfg:
         # codec_dev 2.0 label order is LSB to MSB: ADC microphone, DAC reference.
         label: [FC, RE]

@@ -133,29 +133,36 @@ int dev_lcd_touch_sub_i2c_deinit(void *device_handle)
     }
 
     dev_lcd_touch_config_t *cfg = NULL;
-    esp_board_device_get_config_by_handle(device_handle, (void **)&cfg);
+    esp_err_t ret = esp_board_device_get_config_by_handle(device_handle, (void **)&cfg);
+    if (ret == ESP_OK && cfg == NULL) {
+        ret = ESP_ERR_INVALID_STATE;
+    }
+    esp_err_t err;
     if (cfg) {
-        esp_err_t ret = periph_i2c_clear_effective_addr_internal(cfg->name);
-        if (ret != ESP_OK && ret != ESP_ERR_NOT_FOUND) {
-            ESP_LOGW(TAG, "Failed to clear effective I2C addr for %s: %s", cfg->name, esp_err_to_name(ret));
+        err = periph_i2c_clear_effective_addr_internal(cfg->name);
+        if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {
+            ESP_LOGW(TAG, "Failed to clear effective I2C addr for %s: %s", cfg->name, esp_err_to_name(err));
         }
     }
 
     dev_lcd_touch_handles_t *touch_handles = (dev_lcd_touch_handles_t *)device_handle;
     if (touch_handles->touch_handle) {
-        esp_lcd_touch_del(touch_handles->touch_handle);
+        err = esp_lcd_touch_del(touch_handles->touch_handle);
+        ret = ret != ESP_OK ? ret : err;
         touch_handles->touch_handle = NULL;
     }
     if (touch_handles->io_handle) {
-        esp_lcd_panel_io_del(touch_handles->io_handle);
+        err = esp_lcd_panel_io_del(touch_handles->io_handle);
+        ret = ret != ESP_OK ? ret : err;
         touch_handles->io_handle = NULL;
     }
     if (cfg && cfg->sub_cfg.i2c.i2c_name) {
-        esp_board_periph_unref_handle(cfg->sub_cfg.i2c.i2c_name);
+        err = esp_board_periph_unref_handle(cfg->sub_cfg.i2c.i2c_name);
+        ret = ret != ESP_OK ? ret : err;
     }
 
     free(touch_handles);
-    return 0;
+    return ret;
 }
 
 ESP_BOARD_SUBTYPE_ENTRY_IMPLEMENT(lcd_touch, i2c, dev_lcd_touch_sub_i2c_init, dev_lcd_touch_sub_i2c_deinit);
