@@ -18,4 +18,4 @@ The complete hardware guide is available at `ESP32-P4-EYE <https://docs.espressi
 BMGR Configuration
 ------------------
 
-The board definition is in ``esp_boards/esp32_p4_eye``.
+The board definition is in ``esp_boards/esp32_p4_eye``. It builds for ESP32-P4 chip revision v1.x; for the ESP32-P4X-EYE use :doc:`esp32_p4x_eye`.

@@ -1,0 +1,92 @@
+# Peripherals Configuration for ESP32-P4X-Function-EV-Board
+peripherals:
+  # I2C Configuration
+  - name: i2c_master
+    type: i2c
+    role: master
+    config:
+      port: 0
+      pins:
+        sda: 7
+        scl: 8
+
+  # I2S configuration for full-duplex audio with ES8311
+  - name: i2s_audio_out
+    type: i2s
+    format: tdm-out
+    role: master
+    config: &i2s_config
+      port: 0
+      sample_rate_hz: 48000
+      clk_src: "I2S_CLK_SRC_DEFAULT"
+      mclk_multiple: 256
+      data_bit_width: 16
+      slot_mode: I2S_SLOT_MODE_STEREO
+      ws_width: 16
+      total_slot: 2
+      slot_mask: I2S_TDM_SLOT0
+      pins:
+        mclk: 13
+        bclk: 12
+        ws: 10
+        dout: 9
+        din: 11
+
+    # I2S configuration for full-duplex audio with ES8311
+  - name: i2s_audio_in
+    type: i2s
+    format: tdm-in
+    role: master
+    config:
+      <<: *i2s_config
+      total_slot: 2
+      slot_mask: I2S_TDM_SLOT0 | I2S_TDM_SLOT1
+
+  # PA CONTROL
+  - name: gpio_pa_control
+    type: gpio
+    role: io
+    config:
+      pin: 53
+      mode: GPIO_MODE_OUTPUT
+      pull_up: true
+      default_level: 0
+
+  - name: gpio_boot_button
+    type: gpio
+    role: io
+    init_skip: true
+    config:
+      pin: 35
+      mode: GPIO_MODE_INPUT
+      pull_up: true
+      pull_down: false
+
+  # LDO Configuration for MIPI Power Supply, need to be initialized before MIPI.
+  - name: ldo_mipi
+    type: ldo
+    config:
+      chan_id: 3        # On the P4 function board, VO3_LDO is used to power mipi.
+      voltage_mv: 2500  # For MIPI, the operating voltage needs to be set to 2.5V.
+      adjustable: 1
+      owned_by_hw: 0
+
+  # DSI Configuration
+  - name: dsi_display
+    type: dsi
+    config:
+      bus_id: 0
+      data_lanes: 2
+      phy_clk_src: 0
+      lane_bit_rate_mbps: 1000
+
+  # Backlight Control
+  - name: ledc_backlight
+    type: ledc
+    version: default
+    config:
+      gpio_num: 26
+      speed_mode: LEDC_LOW_SPEED_MODE
+      channel: 1
+      timer_sel: 1
+      duty: 0

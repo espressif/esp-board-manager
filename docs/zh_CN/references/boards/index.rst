@@ -43,9 +43,15 @@
    * - :doc:`ESP32-P4-EYE <esp32_p4_eye>`
      - CSI 摄像头、ST7789 LCD、microSD、内部 ADC、GPIO 按键、GPIO Boot 按键、旋钮
      - 面向视觉应用的 ESP32-P4 开发板。
+   * - :doc:`ESP32-P4X-EYE <esp32_p4x_eye>`
+     - CSI 摄像头、ST7789 LCD、microSD、内部 ADC、GPIO 按键、GPIO Boot 按键、旋钮
+     - 面向视觉应用的 ESP32-P4（芯片版本 v3.1 及以上）开发板。
    * - :doc:`ESP32-P4-Function-EV-Board <esp32_p4_function_ev_board>`
      - DSI 显示、触摸、音频、CSI 摄像头、microSD、GPIO Boot 按键
      - 基于 ESP32-P4 的多媒体开发板。
+   * - :doc:`ESP32-P4X-Function-EV-Board <esp32_p4x_function_ev_board>`
+     - DSI 显示、触摸、音频、CSI 摄像头、microSD、GPIO Boot 按键
+     - 基于 ESP32-P4（芯片版本 v3.1 及以上）的多媒体开发板。
    * - :doc:`ESP32-S31-Function-CoreBoard-1 <esp32_s31_function_coreboard_1>`
      - ES8311、麦克风、扬声器接口、WS2812、GPIO Boot 按键
      - 面向联网 AIoT 原型验证的开发板。

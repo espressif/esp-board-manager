@@ -18,4 +18,4 @@ ESP32-P4-EYE
 BMGR 配置
 ---------
 
-板级配置目录为 ``esp_boards/esp32_p4_eye``。
+板级配置目录为 ``esp_boards/esp32_p4_eye``，编译目标为 ESP32-P4 芯片版本 v1.x；ESP32-P4X-EYE 请使用 :doc:`esp32_p4x_eye`。

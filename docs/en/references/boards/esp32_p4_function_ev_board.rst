@@ -1,5 +1,5 @@
-ESP32-P4-Function-EV-Board v1.5.2
-=================================
+ESP32-P4-Function-EV-Board
+==========================
 
 :link_to_translation:`zh_CN:[中文]`
 
@@ -18,4 +18,4 @@ The complete hardware guide is available at `ESP32-P4-Function-EV-Board <https:/
 BMGR Configuration
 ------------------
 
-The board definition is in ``esp_boards/esp32_p4_function_ev_board``.
+The board definition is in ``esp_boards/esp32_p4_function_ev_board``. It builds for ESP32-P4 chip revision v1.x; for the ESP32-P4X-Function-EV-Board use :doc:`esp32_p4x_function_ev_board`.

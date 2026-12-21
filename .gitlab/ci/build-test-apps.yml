@@ -32,7 +32,7 @@ build_test_apps:
         BOARD: ["esp32c3_coverage"]
         IDF_TARGET: ["esp32c3"]
       - IDF_IMAGE: *idf_image_matrix
-        BOARD: ["esp32p4_coverage", "esp32_p4_function_ev_board"]
+        BOARD: ["esp32p4_coverage", "esp32_p4_function_ev_board", "esp32_p4x_function_ev_board"]
         IDF_TARGET: ["esp32p4"]
       - IDF_IMAGE: *idf_s31_image_matrix
         BOARD: ["esp32s31_coverage", "esp32_s31_korvo_1"]
