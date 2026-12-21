@@ -317,6 +317,9 @@ M5Stack Boards (``espressif/m5stack_boards``)
    * - `M5StickS3 <https://docs.m5stack.com/en/core/StickS3>`__
      - Audio input/output, ST7789 LCD, backlight, infrared output, two buttons
      - ESP32-S3 wearable controller.
+   * - `M5Stack StopWatch <https://docs.m5stack.com/en/core/StopWatch>`__
+     - Audio input/output, CO5300 AMOLED, touch, vibration motor, two buttons
+     - ESP32-S3 wearable stopwatch.
    * - `M5Stack Tab5 <https://docs.m5stack.com/en/core/Tab5>`__
      - Audio input/output, MIPI DSI LCD, touch, camera, SDMMC
      - ESP32-P4 tablet-style board.

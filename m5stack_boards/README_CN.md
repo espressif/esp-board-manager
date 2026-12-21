@@ -47,6 +47,7 @@ dependencies:
 | M5PaperS3 | ESP32-S3 | - | SPI | - | GT911 (i2c) | - | - | - | - |
 | M5Stamp S3 | ESP32-S3 | - | - | - | - | - | GPIO 按键 | WS2812 (rmt) | - |
 | M5StickS3 | ESP32-S3 | ES8311 (DAC + ADC) | - | ST7789 (spi) | - | - | GPIO 按键 | - | - |
+| M5Stack StopWatch | ESP32-S3 | ES8311 (DAC + ADC) | - | CO5300 (qspi) | CST816S (i2c) | - | GPIO 按键 | - | - |
 
 ### ESP32
 

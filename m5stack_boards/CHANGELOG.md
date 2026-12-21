@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Features
+
+- Added the M5Stack StopWatch board definition: CO5300 QSPI AMOLED, CST816S-compatible touch, ES8311 audio, the two front buttons and the vibration motor (an M5IOE1 pin reached through the expander's GPIO mapping, requires `esp_board_manager >= 0.7.6`). A custom power controller drives the M5IOE1 IO expander pins for the AMOLED, audio and amplifier rails and pulses the panel and touch resets.
+
 ### Bug Fixes
 
 - Mirror the M5Dial display horizontally (`mirror_x: true`). `esp_lcd_gc9a01` does not set the GC9A01 source-scan direction, so the image was flipped left to right.

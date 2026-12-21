@@ -1,0 +1,5 @@
+board: m5stack_stopwatch
+chip: esp32s3
+version: 1.0.0
+description: "M5Stack StopWatch (1.75 inch 466x466 CO5300 AMOLED, CST820 touch, ES8311 codec, BMI270 IMU, RX8130CE RTC)"
+manufacturer: "M5Stack"
