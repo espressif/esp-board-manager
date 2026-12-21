@@ -9,6 +9,7 @@
 ### Bug Fixes
 
 - Mirror the M5Dial display horizontally (`mirror_x: true`). `esp_lcd_gc9a01` does not set the GC9A01 source-scan direction, so the image was flipped left to right.
+- Use USB-Serial/JTAG as the primary console on AtomS3, AtomS3R and M5Dial. Their only USB port is the chip's USB-Serial/JTAG, which the default console configuration used for output only, so console input never reached the application.
 
 ## 0.6.2
 
