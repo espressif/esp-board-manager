@@ -155,5 +155,6 @@ devices:
     config:
       active_level: 0
       default_level: 1
+      init_level: 1       # Keep the LED off during device initialization
     peripherals:
       - gpio_name: gpio_led_g

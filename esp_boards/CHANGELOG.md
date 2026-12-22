@@ -13,6 +13,7 @@
 ### Bug Fixes
 
 - Use USB-Serial/JTAG as the primary console on ESP32-C3-DevKit-RUST-1, ESP32-C3-DevKit-RUST-2, ESP32-S3-BOX-Lite, ESP32-S3-EYE, ESP32-P4X-C5-Function-EV-Board, ESP-DualKey and ESP-SensairShuttle. Their only USB port is the chip's USB-Serial/JTAG, which the default console configuration used for output only, so console input never reached the application.
+- Keep the ESP-VoCat V1.2 green LED off during device initialization with `init_level: 1`. The LED is active-low, so the default initialization at `active_level` turned it on at every boot.
 
 ## 0.7.3
 
