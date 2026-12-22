@@ -11,7 +11,7 @@ This component is not a default dependency of `esp_board_manager`. Add it to a p
 ```yaml
 dependencies:
   espressif/m5stack_boards:
-    version: "^0.6.1"
+    version: "^1.0.0-beta1"
 ```
 
 This component provides board-level configuration files that can be recognized and used by ESP Board Manager, including board metadata, peripheral and device configuration, and board-level default sdkconfig options. After adding this component, use ESP Board Manager commands to list boards or select a board to generate configuration code.
@@ -20,7 +20,8 @@ For more information about ESP Board Manager, see the [`esp_board_manager` compo
 
 ## Known Compatibility Issue
 
-Versions `0.6.0` and later of this component require `espressif/esp_board_manager` `0.7.1` or later.
+- Versions `1.0.0-beta1` and later declare `espressif/esp_board_manager >= 0.7.6` in `idf_component.yml`.
+- Versions `0.6.0` through `0.6.2` require `espressif/esp_board_manager` `0.7.1` or later.
 
 ## Supported Boards
 

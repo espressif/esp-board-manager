@@ -31,7 +31,7 @@
 
 config 与 ops 分层独立记录。仅设置 ops 时，config 仍使用更低层；仅设置 config 时，ops 仍使用更低层。
 
-资源正在初始化或仍被占用时，对该名称调用 ``override_config`` / ``set_ops`` / ``restore_*`` 返回 ``ESP_ERR_INVALID_STATE``。尚未 init 时，同一层重复调用直接替换。正常 deinit 成功释放资源后可再次修改。init 失败留下非空句柄时，即使 ``ref_count`` 为 0，也不能修改该资源；具体处理见 :ref:`bmgr-init-failure`。
+资源正在初始化或仍被占用时，对该名称调用 ``override_config`` / ``set_ops`` / ``restore_*`` 返回 ``ESP_ERR_INVALID_STATE``。尚未 init 时，同一层重复调用直接替换。正常 deinit 成功释放资源后可再次修改。若初始化回滚不完整或最后一次释放时清理失败，即使 ``ref_count`` 为 0，也不能修改该资源；具体处理见 :ref:`bmgr-init-failure`。
 
 ``deinit`` 只释放已创建的驱动 handle，不清 BOARD 或 APP 覆盖。``restore_config`` / ``restore_ops`` 只清除 APP 层。APP restore 后，config 回退到 BOARD 覆盖；若没有 BOARD config 覆盖，则读取当前 descriptor 的配置。当前 descriptor 可能已由 revision apply 替换或被 C 代码修改；若未修改，其配置就是 YAML 生成的默认配置。ops 则回退到 BOARD ops，或在没有 BOARD ops 时回退到匹配类型/角色的操作。恢复 APP 覆盖不会撤销 revision apply 或 descriptor 修改。Hook 必须自行反初始化临时硬件资源。prepare 失败且没有资源遗留时，BMGR 清除 hook 设置的 BOARD 覆盖；仍有资源遗留时，则保留当前配置并拒绝后续正常运行时操作，见 :ref:`bmgr-prepare-failure`。
 
@@ -49,7 +49,9 @@ config 与 ops 分层独立记录。仅设置 ops 时，config 仍使用更低�
 
 相关接口：:cpp:func:`esp_board_device_power_ctrl`。
 
-适用于设备存在独立上电或断电动作、且应用需要在 BMGR 自动流程之外显式控制的场景。该接口根据设备描述中的 ``power_ctrl_device`` 找到对应的控制设备，再调用与该 ``sub_type`` 对应的电源控制扩展函数。能否控制以及如何控制，取决于具体 power control device 的实现。当前 power control device 仅支持 GPIO 子类。对于 IO 扩展芯片或电源芯片等较复杂的电源控制设备，可先通过 ``depends_on`` 声明依赖，确保初始化该设备时所需的电源管理设备已被初始化。
+使用 :cpp:func:`esp_board_device_power_ctrl` 控制设备的 ``power_ctrl_device`` 指定的 GPIO 或自定义电源控制器。调用成功后，设备的引用计数保持不变。显式断电后，再次初始化该设备时，BMGR 会重新请求上电。如果应用已经成功恢复供电，再次初始化将跳过上电操作。
+
+手动关断共享电源可能同时影响其他设备。例如，ESP-Mosaico v1.2 的显示屏与触摸控制器共用电源。应用应在所有用户停止使用该电源后再执行关断。
 
 设备回调注册
 --------------------------

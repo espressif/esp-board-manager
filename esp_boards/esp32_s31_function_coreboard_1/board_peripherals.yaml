@@ -62,6 +62,7 @@ peripherals:
       ws_width: 16
       total_slot: 2
       slot_mask: I2S_TDM_SLOT0
+      clk_src: I2S_CLK_SRC_APLL
       pins:
         mclk: 52    # [TO_BE_CONFIRMED] I2S_MCLK
         bclk: 53    # I2S_SCLK

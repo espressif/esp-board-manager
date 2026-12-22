@@ -25,6 +25,8 @@ typedef esp_err_t (*esp_board_periph_init_func)(void *cfg, int cfg_size, void **
 
 /**
  * @brief  Function pointer type for peripheral deinitialization
+ *
+ *         Report incomplete cleanup as an error. BMGR never retries this callback.
  */
 typedef esp_err_t (*esp_board_periph_deinit_func)(void *periph_handle);
 
@@ -87,7 +89,7 @@ typedef struct esp_board_periph_list {
  *       - ESP_BOARD_ERR_PERIPH_NOT_FOUND    If peripheral descriptor not found
  *       - ESP_BOARD_ERR_PERIPH_NO_HANDLE    If no matching handle found for type/role
  *       - ESP_BOARD_ERR_PERIPH_NO_INIT      If no init function is available
- *       - ESP_ERR_INVALID_STATE             If initialization or board prepare requires a restart, or init is in progress
+ *       - ESP_ERR_INVALID_STATE             If cleanup or prepare requires a restart, or init is in progress
  *       - ESP_ERR_INVALID_SIZE              If effective config size differs from the descriptor
  *       - Others                            Error codes from peripheral-specific initialization
  */
@@ -96,8 +98,8 @@ esp_err_t esp_board_periph_init(const char *name);
 /**
  * @brief  Get peripheral handle by name
  *
- *         Retrieves the peripheral handle for a given peripheral name
- *         The peripheral is automatically initialized if it is not initialized
+ *         Borrows the active handle without initializing the peripheral or adding
+ *         a reference. Lookup failure clears the output pointer.
  *
  * @param[in]   name           Peripheral name
  * @param[out]  periph_handle  Pointer to store the peripheral handle
@@ -105,7 +107,7 @@ esp_err_t esp_board_periph_init(const char *name);
  * @return
  *       - ESP_OK                            On success
  *       - ESP_BOARD_ERR_PERIPH_INVALID_ARG  If name or periph_handle is NULL
- *       - ESP_BOARD_ERR_PERIPH_NO_HANDLE    If peripheral initialized failed or no handle found
+ *       - ESP_BOARD_ERR_PERIPH_NO_HANDLE    If no active handle is available
  */
 esp_err_t esp_board_periph_get_handle(const char *name, void **periph_handle);
 
@@ -128,9 +130,9 @@ esp_err_t esp_board_periph_get_name_by_handle(void *periph_handle, const char **
 /**
  * @brief  Get reference peripheral handle by name
  *
- *         Retrieves the peripheral handle for a given peripheral name
- *         The peripheral is automatically initialized if it is not initialized
- *         Increases the reference count for the peripheral
+ *         Initializes the peripheral if needed and takes one reference. Match each
+ *         successful call with esp_board_periph_unref_handle(). A lookup failure
+ *         clears the output pointer.
  *
  * @param[in]   name           Peripheral name
  * @param[out]  periph_handle  Pointer to store the peripheral handle
@@ -138,7 +140,7 @@ esp_err_t esp_board_periph_get_name_by_handle(void *periph_handle, const char **
  * @return
  *       - ESP_OK                            On success
  *       - ESP_BOARD_ERR_PERIPH_INVALID_ARG  If name or periph_handle is NULL
- *       - ESP_BOARD_ERR_PERIPH_NO_HANDLE    If peripheral initialized failed or no handle found
+ *       - ESP_BOARD_ERR_PERIPH_NO_HANDLE    If no active handle is available
  */
 esp_err_t esp_board_periph_ref_handle(const char *name, void **periph_handle);
 
@@ -291,15 +293,15 @@ esp_err_t esp_board_periph_init_custom(const char *name, esp_board_periph_init_f
  *         deinitialized when the reference count reaches 0. If the peripheral is not
  *         initialized, this function returns success
  *
- *         A successful instance remains available for another cleanup attempt if
- *         its deinit callback fails. An instance left by failed initialization, or
- *         a failed board prepare with unreleased resources, requires a restart.
+ *         Stop using borrowed handles before the final release. Once cleanup
+ *         starts, any error leaves this instance unavailable until restart.
+ *         BMGR does not restore the reference or call the driver again.
  *
  * @param[in]  name  Peripheral name to deinitialize
  *
  * @return
  *       - ESP_OK                            On success
- *       - ESP_ERR_INVALID_STATE             If initialization or prepare requires a restart
+ *       - ESP_ERR_INVALID_STATE             If cleanup or prepare requires a restart
  *       - ESP_BOARD_ERR_PERIPH_INVALID_ARG  If name is NULL
  *       - ESP_BOARD_ERR_PERIPH_NOT_FOUND    If peripheral list entry not found
  *       - ESP_BOARD_ERR_PERIPH_NO_INIT      If no deinit function is available
@@ -342,11 +344,13 @@ esp_err_t esp_board_periph_init_all(void);
 /**
  * @brief  Deinitialize all peripherals
  *
- *         Iterates through all peripheral list entries and deinitializes each peripheral
- *         Continues deinitializing even if some peripherals fail, but logs errors
+ *         Releases one reference per initialized peripheral and reports the first
+ *         cleanup error. A previous incomplete cleanup blocks another batch.
  *
  * @return
- *       - ESP_OK  On success (always returns ESP_OK, errors are logged)
+ *       - ESP_OK                 The batch completed successfully
+ *       - ESP_ERR_INVALID_STATE  An earlier cleanup or prepare requires a restart
+ *       - Others                 A peripheral cleanup error
  */
 esp_err_t esp_board_periph_deinit_all(void);
 

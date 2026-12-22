@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "freertos/task.h"
+#include "dev_custom.h"
 #include "dev_power_ctrl.h"
 #include "esp_board_device.h"
 #include "esp_board_find_utils.h"
@@ -691,6 +692,24 @@ static void test_runtime_preflight_rejects_bad_tables(void)
     s_dev_no_cfg.depends_on = saved_button_dependencies;
     s_dev_no_cfg.depends_on_num = saved_button_dependency_count;
 
+    g_esp_board_devices[0].power_ctrl_device = "gpio_button";
+    s_dev_no_cfg.depends_on = button_dependency;
+    s_dev_no_cfg.depends_on_num = 1;
+    EXPECT(esp_board_runtime_preflight() == ESP_ERR_INVALID_STATE,
+           "preflight rejects power_ctrl_device and depends_on cycle");
+    s_dev_no_cfg.depends_on = saved_button_dependencies;
+    s_dev_no_cfg.depends_on_num = saved_button_dependency_count;
+    g_esp_board_devices[0].depends_on = audio_dependency;
+    g_esp_board_devices[0].depends_on_num = 1;
+    EXPECT(esp_board_runtime_preflight() == ESP_OK,
+           "preflight accepts overlapping power_ctrl_device and depends_on without cycle");
+    g_esp_board_devices[0].depends_on = saved_dependencies;
+    g_esp_board_devices[0].depends_on_num = saved_dependency_count;
+    g_esp_board_devices[0].power_ctrl_device = "audio_dac";
+    EXPECT(esp_board_runtime_preflight() == ESP_ERR_INVALID_STATE,
+           "preflight rejects self power_ctrl_device cycle");
+    g_esp_board_devices[0].power_ctrl_device = saved_power_ctrl;
+
     const char *saved_handle_name = g_esp_board_device_handles[0].name;
     g_esp_board_device_handles[0].name = "unmatched_device";
     EXPECT(esp_board_runtime_preflight() == ESP_ERR_INVALID_STATE,
@@ -1244,6 +1263,20 @@ static void test_deinit_keeps_sidecar_after_init(void)
                memcmp(node->board.cfg, &expected, sizeof(expected)) == 0,
            "deinit keeps sidecar bytes");
 
+    host_test_cleanup();
+}
+
+static void test_manager_deinit_manual_device(void)
+{
+    host_test_cleanup();
+    s_dev_no_cfg.init_skip = true;
+    EXPECT(esp_board_manager_init() == ESP_OK && s_dev_handle_no_cfg.device_handle == NULL,
+           "manager skips a device configured for manual initialization");
+    EXPECT(esp_board_manager_init_device_by_name("gpio_button") == ESP_OK && s_dev_handle_no_cfg.device_handle,
+           "manually initialize the skipped device");
+    EXPECT(esp_board_manager_deinit() == ESP_OK && s_dev_handle_no_cfg.device_handle == NULL &&
+               s_dev_deinit_count == 1, "manager releases both automatic and manual devices");
+    s_dev_no_cfg.init_skip = false;
     host_test_cleanup();
 }
 
@@ -2026,7 +2059,13 @@ static void test_clean_peripheral_init_failure(void)
     host_test_cleanup();
 }
 
-static void test_dependency_init_failure(void)
+static int powered_device_init(void *cfg, int cfg_size, void **device_handle)
+{
+    (void)partial_device_init(cfg, cfg_size, device_handle);
+    return ESP_OK;
+}
+
+static void test_dependency_init_failure(bool fail_rollback)
 {
     static const char *const dependencies[] = {"c_added_device", "gpio_button"};
     host_test_cleanup();
@@ -2034,12 +2073,22 @@ static void test_dependency_init_failure(void)
     EXPECT(esp_board_runtime_prepare() == ESP_OK, "prepare dependency failure fixture");
     g_esp_board_devices[0].depends_on = dependencies;
     g_esp_board_devices[0].depends_on_num = 2;
-    s_partial_deinit_fails = false;
+    s_partial_deinit_fails = fail_rollback;
+    if (fail_rollback) {
+        EXPECT(esp_board_device_set_ops("c_added_device", powered_device_init, partial_device_deinit) == ESP_OK,
+               "first dependency fails rollback when the next one fails init");
+    }
     EXPECT(esp_board_device_set_ops("gpio_button", clean_device_init_fails,
                                     partial_device_deinit) == ESP_OK, "install failing dependency");
     EXPECT(esp_board_device_init("audio_dac") == ESP_FAIL, "parent returns dependency init error");
     EXPECT(s_dev_init_count == 0 && g_esp_board_device_handles[0].device_handle == NULL,
            "parent driver is not called after dependency failure");
+    if (fail_rollback) {
+        EXPECT(esp_board_device_deinit("audio_dac") == ESP_ERR_INVALID_STATE &&
+                   esp_board_device_init("audio_dac") == ESP_ERR_INVALID_STATE && s_partial_cleanup_calls == 1,
+               "failed rollback blocks the parent even before its own driver starts");
+        return;
+    }
     EXPECT(s_added_device_handle.ref_count == 0 && s_added_device_handle.device_handle == NULL,
            "earlier successful dependency reference is released");
     EXPECT(!esp_board_runtime_is_initialized("gpio_button"), "clean dependency failure releases config");
@@ -2055,33 +2104,467 @@ static void test_dependency_init_failure(void)
     g_esp_board_periph_handles[0].next = NULL;
 }
 
-static int powered_device_init(void *cfg, int cfg_size, void **device_handle)
-{
-    (void)partial_device_init(cfg, cfg_size, device_handle);
-    return ESP_OK;
-}
-
 static void test_cleanup_keeps_power_controller(void)
 {
-    host_test_cleanup();
     s_partial_requires_power = true;
     s_partial_deinit_fails = true;
-    EXPECT(esp_board_device_init("audio_dac") == ESP_OK, "initialize power controller fixture");
+    g_esp_board_devices[0].sub_type = "host_test";
     s_dev_no_cfg.power_ctrl_device = "audio_dac";
     EXPECT(esp_board_device_set_ops("gpio_button", powered_device_init, partial_device_deinit) == ESP_OK,
            "install powered driver");
-    EXPECT(esp_board_device_init("gpio_button") == ESP_OK, "powered driver returns expected init result");
+    EXPECT(esp_board_device_init("gpio_button") == ESP_OK && esp_board_device_init("gpio_button") == ESP_OK &&
+               esp_board_device_deinit("gpio_button") == ESP_OK && s_partial_cleanup_calls == 0,
+           "dropping one device reference does not enter the driver");
     EXPECT(esp_board_device_deinit("audio_dac") == ESP_BOARD_ERR_DEVICE_DEP_IN_USE,
            "initialized device protects its power controller");
     EXPECT(esp_board_device_deinit("gpio_button") == ESP_FAIL, "device cleanup failure propagates");
-    EXPECT(g_esp_board_device_handles[0].ref_count == 1 && s_dev_handle_no_cfg.device_handle != NULL,
-           "failed cleanup retains power controller and device handle");
     s_partial_deinit_fails = false;
-    EXPECT(esp_board_device_deinit_all() == ESP_OK, "global cleanup processes powered device before controller");
-    EXPECT(g_esp_board_device_handles[0].device_handle == NULL, "power controller released after device cleanup");
-    s_partial_requires_power = false;
-    s_dev_no_cfg.power_ctrl_device = NULL;
+    EXPECT(esp_board_device_power_ctrl("gpio_button", false) == ESP_ERR_INVALID_STATE,
+           "external power control cannot switch off a failed device");
+    EXPECT(esp_board_device_deinit_all() != ESP_OK && s_partial_cleanup_calls == 1 && s_dev_deinit_count == 0,
+           "bulk cleanup preserves the controller without retrying the failed consumer");
+    EXPECT(esp_board_device_deinit("audio_dac") == ESP_BOARD_ERR_DEVICE_DEP_IN_USE,
+           "failed device still protects its controller");
+}
+
+static int s_set_power_calls;
+static int s_set_power_failures_remaining;
+static bool s_supply_on;
+static bool s_reenter_power;
+static bool s_deinit_on_power;
+
+static int host_test_set_power(void *device_handle, const char *device_name, bool power_on)
+{
+    EXPECT(device_handle != NULL && device_handle == g_esp_board_device_handles[0].device_handle,
+           "power callback receives the live controller handle");
+    EXPECT(strcmp(device_name, "gpio_button") == 0 || strcmp(device_name, "c_added_device") == 0,
+           "power callback targets a consumer");
+    s_set_power_calls++;
+    if (s_reenter_power) {
+        s_reenter_power = false;
+        return esp_board_device_power_ctrl(device_name, power_on);
+    }
+    if (s_deinit_on_power) {
+        s_deinit_on_power = false;
+        EXPECT(esp_board_device_deinit(device_name) == ESP_OK,
+               "reentrant deinit during repeated init drops only one reference");
+    }
+    if (s_set_power_failures_remaining > 0) {
+        s_set_power_failures_remaining--;
+        return ESP_FAIL;
+    }
+    s_supply_on = power_on;
+    return ESP_OK;
+}
+
+DEVICE_EXTRA_FUNC_REGISTER(host_test_power_ctrl, host_test_set_power);
+
+static void setup_powered_button(void)
+{
     host_test_cleanup();
+    g_esp_board_devices[0].sub_type = "host_test";
+    s_dev_no_cfg.power_ctrl_device = "audio_dac";
+    s_set_power_calls = 0;
+    s_set_power_failures_remaining = 0;
+    s_supply_on = false;
+}
+
+static void teardown_powered_button(void)
+{
+    host_test_cleanup();
+    s_dev_no_cfg.power_ctrl_device = NULL;
+    g_esp_board_devices[0].sub_type = NULL;
+}
+
+static void expect_power_ctrl_rolled_back(void)
+{
+    EXPECT(s_set_power_calls == 1 && s_dev_init_count == 1 && s_dev_deinit_count == 1,
+           "auto-initialized power controller is deinitialized once");
+    EXPECT(g_esp_board_device_handles[0].ref_count == 0 && g_esp_board_device_handles[0].device_handle == NULL,
+           "power controller rollback clears the reference and handle");
+    EXPECT(!esp_board_runtime_is_initialized("audio_dac"), "power controller rollback clears the runtime mark");
+}
+
+static void test_repeated_device_init_retries_power_on(bool controller_active)
+{
+    setup_powered_button();
+    if (controller_active) {
+        EXPECT(esp_board_device_init("audio_dac") == ESP_OK, "initialize the controller before the consumer");
+    }
+    EXPECT(esp_board_device_set_ops("gpio_button", dev_ops_a_init, dev_ops_a_deinit) == ESP_OK,
+           "install consumer ops with init and deinit counts");
+    s_set_power_failures_remaining = 2;
+
+    EXPECT(esp_board_device_init("gpio_button") == ESP_OK, "first power failure permits consumer init");
+    void *consumer_handle = NULL;
+    EXPECT(s_set_power_calls == 1 && s_dev_ops_a_init_count == 1 &&
+               esp_board_device_get_handle("gpio_button", &consumer_handle) == ESP_OK && consumer_handle != NULL,
+           "failed power-on still publishes the initialized consumer");
+    EXPECT(g_esp_board_device_handles[0].ref_count == (controller_active ? 1 : 0),
+           "failed power-on leaves the controller at its previous reference count");
+
+    EXPECT(esp_board_device_init("gpio_button") == ESP_OK && s_set_power_calls == 2,
+           "repeat init retries power-on and tolerates another power failure");
+    EXPECT(g_esp_board_device_handles[0].ref_count == (controller_active ? 1 : 0),
+           "another power failure leaves the controller at its previous reference count");
+    EXPECT(esp_board_device_init("gpio_button") == ESP_OK && s_set_power_calls == 3,
+           "repeat init retries until power-on succeeds");
+    EXPECT(esp_board_device_init("gpio_button") == ESP_OK && s_set_power_calls == 3,
+           "repeat init skips power-on after success");
+    EXPECT(s_dev_ops_a_init_count == 1 && s_dev_handle_no_cfg.ref_count == 4,
+           "power retries preserve the original consumer instance and take a reference on each init");
+    EXPECT(g_esp_board_device_handles[0].ref_count == (controller_active ? 2 : 1),
+           "successful retry takes one reference independent of any existing owner");
+    for (int i = 0; i < 4; i++) {
+        EXPECT(esp_board_device_deinit("gpio_button") == ESP_OK, "release one consumer reference");
+    }
+    EXPECT(g_esp_board_device_handles[0].ref_count == (controller_active ? 1 : 0),
+           "last consumer release returns only the reference acquired on retry");
+    teardown_powered_button();
+}
+
+static void test_preinit_power_reference(void)
+{
+    setup_powered_button();
+    EXPECT(esp_board_device_power_ctrl("gpio_button", true) == ESP_OK &&
+               g_esp_board_device_handles[0].ref_count == 1, "pre-power initializes the controller");
+    EXPECT(esp_board_device_set_ops("gpio_button", clean_device_init_fails, gpio_button_deinit) == ESP_OK,
+           "install consumer that fails after pre-power");
+    EXPECT(esp_board_device_init("gpio_button") == ESP_FAIL && g_esp_board_device_handles[0].ref_count == 1,
+           "failed consumer init preserves the caller's pre-power reference");
+    EXPECT(esp_board_device_restore_ops("gpio_button") == ESP_OK, "restore pre-powered consumer");
+    EXPECT(esp_board_device_init("gpio_button") == ESP_OK && g_esp_board_device_handles[0].ref_count == 2,
+           "successful consumer init takes its own controller reference");
+    EXPECT(esp_board_device_deinit("gpio_button") == ESP_OK && g_esp_board_device_handles[0].ref_count == 1 &&
+               s_dev_deinit_count == 0, "consumer release returns only its own controller reference");
+    EXPECT(esp_board_device_deinit("audio_dac") == ESP_OK && g_esp_board_device_handles[0].ref_count == 0 &&
+               s_dev_deinit_count == 1, "caller releases the pre-power controller reference");
+
+    /* Shared controller: direct deinit after pre-power + another active consumer
+     * must not undercount references when the pre-powered consumer initializes later. */
+    s_dev_no_cfg.next = &s_added_device_desc;
+    s_dev_handle_no_cfg.next = &s_added_device_handle;
+    s_added_device_desc.power_ctrl_device = "audio_dac";
+    EXPECT(esp_board_device_power_ctrl("gpio_button", true) == ESP_OK &&
+               g_esp_board_device_handles[0].ref_count == 1, "pre-power acquires shared controller");
+    EXPECT(esp_board_device_init("c_added_device") == ESP_OK && g_esp_board_device_handles[0].ref_count == 2,
+           "second consumer acquires its own shared controller reference");
+    EXPECT(esp_board_device_deinit("audio_dac") == ESP_OK && g_esp_board_device_handles[0].ref_count == 1,
+           "caller drops only its pre-power reference while second consumer is active");
+    EXPECT(esp_board_device_init("gpio_button") == ESP_OK && g_esp_board_device_handles[0].ref_count == 2,
+           "pre-powered consumer takes its own reference on init");
+    EXPECT(esp_board_device_deinit("c_added_device") == ESP_OK && g_esp_board_device_handles[0].ref_count == 1 &&
+               s_dev_deinit_count == 1, "releasing second consumer keeps shared controller alive for first");
+    EXPECT(esp_board_device_deinit("audio_dac") == ESP_BOARD_ERR_DEVICE_DEP_IN_USE,
+           "first consumer still protects the shared controller");
+    EXPECT(esp_board_device_deinit("gpio_button") == ESP_OK && g_esp_board_device_handles[0].ref_count == 0 &&
+               s_dev_deinit_count == 2, "last consumer releases the shared controller");
+    teardown_powered_button();
+    s_added_device_desc.power_ctrl_device = NULL;
+    s_dev_no_cfg.next = NULL;
+    s_dev_handle_no_cfg.next = NULL;
+}
+
+static int controller_deinit_fails_once(void *handle)
+{
+    (void)handle;
+    return ++s_dev_deinit_count == 1 ? ESP_FAIL : ESP_OK;
+}
+
+static void test_failed_controller_release(bool rollback)
+{
+    static const char *const rail[] = {"audio_dac"};
+    setup_powered_button();
+    EXPECT(esp_board_device_set_ops("audio_dac", audio_dac_init, controller_deinit_fails_once) == ESP_OK,
+           "install controller with one failed release");
+    EXPECT(esp_board_device_set_ops("gpio_button", dev_ops_a_init, dev_ops_a_deinit) == ESP_OK,
+           "count consumer driver calls");
+    if (rollback) {
+        s_set_power_failures_remaining = 1;
+        EXPECT(esp_board_device_init("gpio_button") != ESP_OK && s_dev_ops_a_init_count == 0,
+               "failed power rollback stops initialization before the consumer driver");
+    } else {
+        s_dev_no_cfg.depends_on = rail;
+        s_dev_no_cfg.depends_on_num = 1;
+        EXPECT(esp_board_device_init("gpio_button") == ESP_OK &&
+                   esp_board_device_deinit("gpio_button") == ESP_FAIL && s_dev_ops_a_deinit_count == 1,
+               "consumer reports failed release of its shared dependency and controller");
+        EXPECT(esp_board_device_deinit("gpio_button") == ESP_ERR_INVALID_STATE,
+               "a deleted consumer cannot retry dependency cleanup");
+    }
+    EXPECT(esp_board_device_power_ctrl("gpio_button", true) == ESP_ERR_INVALID_STATE &&
+               esp_board_device_init("gpio_button") == ESP_ERR_INVALID_STATE && s_set_power_calls == 1,
+           "failed controller cannot power another initialization");
+    EXPECT(esp_board_device_deinit_all() != ESP_OK && s_dev_deinit_count == 1,
+           "bulk cleanup cannot retry the controller");
+}
+
+static void test_failed_device_without_power_ref(void)
+{
+    setup_powered_button();
+    s_set_power_failures_remaining = 1;
+    s_partial_deinit_fails = true;
+    EXPECT(esp_board_device_set_ops("gpio_button", powered_device_init, partial_device_deinit) == ESP_OK &&
+               esp_board_device_init("gpio_button") == ESP_OK && s_dev_deinit_count == 1,
+           "clean power rollback allows the consumer to start without a controller reference");
+    EXPECT(esp_board_device_deinit("gpio_button") == ESP_FAIL, "consumer cleanup fails");
+    EXPECT(esp_board_device_init("audio_dac") == ESP_OK && esp_board_device_deinit("audio_dac") == ESP_OK,
+           "failed consumer cannot pin an unrelated controller instance");
+}
+
+static void test_failed_dependency_release(bool powered)
+{
+    static const char *const dependencies[] = {"audio_dac", "c_added_device"};
+    if (powered) {
+        setup_powered_button();
+    }
+    s_dev_no_cfg.next = &s_added_device_desc;
+    s_dev_handle_no_cfg.next = &s_added_device_handle;
+    /* The first device is either a normal dependency or a separate supply. */
+    s_dev_no_cfg.depends_on = powered ? &dependencies[1] : dependencies;
+    s_dev_no_cfg.depends_on_num = powered ? 1 : 2;
+    s_partial_deinit_fails = true;
+    s_partial_requires_power = powered;
+    EXPECT(esp_board_device_set_ops("c_added_device", powered_device_init, partial_device_deinit) == ESP_OK &&
+               esp_board_device_init("gpio_button") == ESP_OK, "start consumer with two resources");
+    EXPECT(esp_board_device_deinit("gpio_button") == ESP_FAIL && s_partial_cleanup_calls == 1,
+           "consumer reports the dependency cleanup error");
+    EXPECT(esp_board_device_deinit("gpio_button") == ESP_ERR_INVALID_STATE &&
+               esp_board_device_init("gpio_button") == ESP_ERR_INVALID_STATE, "incomplete release blocks reuse");
+    if (powered) {
+        EXPECT(s_dev_deinit_count == 0 && esp_board_device_deinit("audio_dac") == ESP_BOARD_ERR_DEVICE_DEP_IN_USE,
+               "the failed dependency keeps its supply");
+    } else {
+        EXPECT(s_dev_deinit_count == 1 && esp_board_device_init("audio_dac") == ESP_OK &&
+                   esp_board_device_deinit("audio_dac") == ESP_OK && s_dev_deinit_count == 2,
+               "an already released dependency remains independently usable");
+    }
+    EXPECT(esp_board_device_deinit_all() != ESP_OK && s_partial_cleanup_calls == 1 &&
+               s_dev_deinit_count == (powered ? 0 : 2), "bulk release respects the remaining dependencies");
+}
+
+static void test_power_controller_reference_limit(void)
+{
+    setup_powered_button();
+    EXPECT(esp_board_device_init("audio_dac") == ESP_OK, "initialize controller before saturation");
+    g_esp_board_device_handles[0].ref_count = UINT8_MAX;
+    EXPECT(esp_board_device_init("audio_dac") == ESP_ERR_INVALID_STATE, "reject reference overflow");
+    EXPECT(esp_board_device_init("gpio_button") == ESP_OK && s_set_power_calls == 0,
+           "automatic power-on cannot use an unacquired controller");
+    EXPECT(esp_board_device_deinit("gpio_button") == ESP_OK && g_esp_board_device_handles[0].ref_count == UINT8_MAX,
+           "failed acquisition never releases another owner's reference");
+    g_esp_board_device_handles[0].ref_count = 1;
+    teardown_powered_button();
+}
+
+static int consumer_init_switches_power(void *cfg, int cfg_size, void **device_handle)
+{
+    EXPECT(esp_board_device_power_ctrl("gpio_button", false) == ESP_OK, "driver switches off during init");
+    return gpio_button_init(cfg, cfg_size, device_handle);
+}
+
+static void test_power_callback_reuses_reference(void)
+{
+    setup_powered_button();
+    s_reenter_power = true;
+    EXPECT(esp_board_device_init("gpio_button") == ESP_OK && s_set_power_calls == 2 &&
+               g_esp_board_device_handles[0].ref_count == 1, "nested power request shares the acquired reference");
+    EXPECT(esp_board_device_deinit("gpio_button") == ESP_OK && s_dev_deinit_count == 1,
+           "nested power request leaves no controller reference");
+    teardown_powered_button();
+}
+
+static void test_power_switch_from_driver_init(void)
+{
+    setup_powered_button();
+    EXPECT(esp_board_device_set_ops("gpio_button", consumer_init_switches_power, gpio_button_deinit) == ESP_OK,
+           "install consumer that controls its own power");
+    EXPECT(esp_board_device_init("gpio_button") == ESP_OK && !s_supply_on &&
+               g_esp_board_device_handles[0].ref_count == 1, "driver reuses the initial controller reference");
+    EXPECT(esp_board_device_init("gpio_button") == ESP_OK && s_supply_on, "honor power-off from driver init");
+    EXPECT(esp_board_device_deinit("gpio_button") == ESP_OK && esp_board_device_deinit("gpio_button") == ESP_OK &&
+               s_dev_deinit_count == 1, "driver power change leaves no extra reference");
+    teardown_powered_button();
+}
+
+static void test_shared_power_only(void)
+{
+    setup_powered_button();
+    s_dev_no_cfg.next = &s_added_device_desc;
+    s_dev_handle_no_cfg.next = &s_added_device_handle;
+    s_added_device_desc.power_ctrl_device = "audio_dac";
+    EXPECT(esp_board_device_init("gpio_button") == ESP_OK && esp_board_device_init("c_added_device") == ESP_OK &&
+               g_esp_board_device_handles[0].ref_count == 2, "two powered consumers each hold a reference");
+    EXPECT(esp_board_device_deinit("gpio_button") == ESP_OK && s_dev_deinit_count == 0,
+           "first powered consumer does not shut down the shared controller");
+    EXPECT(esp_board_device_deinit("c_added_device") == ESP_OK && s_dev_deinit_count == 1,
+           "last powered consumer releases the shared controller");
+    teardown_powered_button();
+    s_added_device_desc.power_ctrl_device = NULL;
+    s_dev_no_cfg.next = NULL;
+    s_dev_handle_no_cfg.next = NULL;
+}
+
+static void test_explicit_power_switch_before_reuse(void)
+{
+    setup_powered_button();
+    EXPECT(esp_board_manager_init_device_by_name("gpio_button") == ESP_OK && s_supply_on,
+           "first init powers the device");
+    EXPECT(esp_board_device_power_ctrl("gpio_button", false) == ESP_OK && !s_supply_on,
+           "manual power-off keeps the consumer instance");
+    EXPECT(esp_board_manager_init_device_by_name("gpio_button") == ESP_OK && s_supply_on &&
+               s_set_power_calls == 3 && s_dev_handle_no_cfg.ref_count == 2,
+           "reusing a manually powered-down device restores power");
+    EXPECT(esp_board_device_power_ctrl("gpio_button", false) == ESP_OK &&
+               esp_board_device_power_ctrl("gpio_button", true) == ESP_OK,
+           "manual power-on cancels a pending automatic power-on");
+    EXPECT(esp_board_device_init("gpio_button") == ESP_OK && s_set_power_calls == 5,
+           "reuse after explicit power-on skips duplicate power-on");
+    s_set_power_failures_remaining = 1;
+    EXPECT(esp_board_device_power_ctrl("gpio_button", false) != ESP_OK && s_supply_on,
+           "failed power-off leaves the previous power state intact");
+    EXPECT(esp_board_device_init("gpio_button") == ESP_OK && s_set_power_calls == 6,
+           "failed power-off does not trigger a redundant power-on");
+    EXPECT(esp_board_device_power_ctrl("gpio_button", false) == ESP_OK, "power off before retry");
+    s_set_power_failures_remaining = 1;
+    EXPECT(esp_board_device_init("gpio_button") == ESP_OK && !s_supply_on, "automatic retry may fail");
+    EXPECT(esp_board_device_init("gpio_button") == ESP_OK && s_supply_on && s_set_power_calls == 9,
+           "another init retries after failed power restoration");
+    EXPECT(g_esp_board_device_handles[0].ref_count == 1, "power toggles do not leak controller references");
+    teardown_powered_button();
+}
+
+static void test_shared_power_controller(bool dual_binding, bool lcd_opens_first, bool lcd_closes_first)
+{
+    // Model Mosaico: the LCD uses power_ctrl_device and depends_on, touch only depends_on.
+    static const char *const rail[] = {"audio_dac"};
+    setup_powered_button();
+    s_dev_no_cfg.next = &s_added_device_desc;
+    s_dev_handle_no_cfg.next = &s_added_device_handle;
+    s_dev_no_cfg.depends_on = dual_binding ? rail : NULL;
+    s_dev_no_cfg.depends_on_num = dual_binding ? 1 : 0;
+    s_added_device_desc.depends_on = rail;
+    s_added_device_desc.depends_on_num = 1;
+    const char *lcd = "gpio_button";
+    const char *touch = "c_added_device";
+    EXPECT(esp_board_device_init(lcd_opens_first ? lcd : touch) == ESP_OK &&
+               g_esp_board_device_handles[0].ref_count == 1, "first consumer holds one controller reference");
+    EXPECT(esp_board_device_init(lcd_opens_first ? touch : lcd) == ESP_OK &&
+               g_esp_board_device_handles[0].ref_count == 2 && s_set_power_calls == 1,
+           "each consumer holds one controller reference even with both bindings");
+    EXPECT(esp_board_device_deinit("audio_dac") == ESP_BOARD_ERR_DEVICE_DEP_IN_USE,
+           "direct controller release is blocked while consumers are active");
+    EXPECT(esp_board_device_deinit(lcd_closes_first ? lcd : touch) == ESP_OK &&
+               g_esp_board_device_handles[0].ref_count == 1 && s_dev_deinit_count == 0,
+           "one consumer still holds the controller after the first release");
+    EXPECT(esp_board_device_deinit(lcd_closes_first ? touch : lcd) == ESP_OK &&
+               g_esp_board_device_handles[0].ref_count == 0 && s_dev_deinit_count == 1,
+           "the last consumer releases the shared controller exactly once");
+    teardown_powered_button();
+    s_dev_no_cfg.next = NULL;
+    s_dev_handle_no_cfg.next = NULL;
+    s_dev_no_cfg.depends_on = NULL;
+    s_dev_no_cfg.depends_on_num = 0;
+    s_added_device_desc.depends_on = NULL;
+    s_added_device_desc.depends_on_num = 0;
+}
+
+static void test_power_failure_with_shared_dependency(void)
+{
+    static const char *const rail[] = {"audio_dac"};
+    setup_powered_button();
+    s_dev_no_cfg.depends_on = rail;
+    s_dev_no_cfg.depends_on_num = 1;
+    s_set_power_failures_remaining = 1;
+    EXPECT(esp_board_device_init("gpio_button") == ESP_OK && !s_supply_on &&
+               g_esp_board_device_handles[0].ref_count == 1, "required dependency survives a power callback failure");
+    EXPECT(esp_board_device_init("gpio_button") == ESP_OK && s_supply_on &&
+               g_esp_board_device_handles[0].ref_count == 1, "retry reuses the required dependency");
+    EXPECT(esp_board_device_deinit("gpio_button") == ESP_OK && esp_board_device_deinit("gpio_button") == ESP_OK &&
+               g_esp_board_device_handles[0].ref_count == 0, "dependency is released once after retry");
+    teardown_powered_button();
+    s_dev_no_cfg.depends_on = NULL;
+    s_dev_no_cfg.depends_on_num = 0;
+}
+
+static void test_clean_device_init_failure_rolls_back_power_ctrl(void)
+{
+    setup_powered_button();
+    EXPECT(esp_board_device_set_ops("gpio_button", clean_device_init_fails, gpio_button_deinit) == ESP_OK,
+           "install powered driver that fails without leaving a handle");
+    EXPECT(esp_board_device_init("gpio_button") == ESP_FAIL, "powered consumer returns its init error");
+    expect_power_ctrl_rolled_back();
+    EXPECT(!esp_board_runtime_is_initialized("gpio_button"), "clean failure clears the consumer's runtime mark");
+
+    EXPECT(esp_board_device_restore_ops("gpio_button") == ESP_OK, "restore consumer ops for retry");
+    EXPECT(esp_board_device_init("gpio_button") == ESP_OK && s_dev_init_count == 2 && s_set_power_calls == 2,
+           "retry initializes the controller and powers the consumer again");
+    EXPECT(esp_board_device_init("gpio_button") == ESP_OK && s_dev_handle_no_cfg.ref_count == 2,
+           "repeat initialization takes another consumer reference");
+    EXPECT(s_set_power_calls == 2, "repeat initialization skips the power callback");
+    EXPECT(esp_board_device_deinit("gpio_button") == ESP_OK && esp_board_device_deinit("gpio_button") == ESP_OK &&
+               s_dev_deinit_count == 2, "releasing both consumer references releases power after the retry");
+    teardown_powered_button();
+}
+
+static void test_dependency_failure_rolls_back_power_ctrl(void)
+{
+    static const char *const dependencies[] = {"c_added_device"};
+    setup_powered_button();
+    s_dev_no_cfg.next = &s_added_device_desc;
+    s_dev_handle_no_cfg.next = &s_added_device_handle;
+    s_dev_no_cfg.depends_on = dependencies;
+    s_dev_no_cfg.depends_on_num = 1;
+    EXPECT(esp_board_device_set_ops("c_added_device", clean_device_init_fails, dev_ops_a_deinit) == ESP_OK,
+           "install failing dependency for the powered consumer");
+    EXPECT(esp_board_device_init("gpio_button") == ESP_FAIL, "powered consumer returns the dependency init error");
+    expect_power_ctrl_rolled_back();
+    teardown_powered_button();
+    s_dev_no_cfg.depends_on = NULL;
+    s_dev_no_cfg.depends_on_num = 0;
+    s_dev_no_cfg.next = NULL;
+    s_dev_handle_no_cfg.next = NULL;
+}
+
+static void test_failed_init_keeps_active_power_ctrl(void)
+{
+    setup_powered_button();
+    EXPECT(esp_board_device_init("audio_dac") == ESP_OK, "initialize the controller before the consumer");
+    EXPECT(esp_board_device_set_ops("gpio_button", clean_device_init_fails, gpio_button_deinit) == ESP_OK,
+           "install failing consumer for the active controller");
+    EXPECT(esp_board_device_init("gpio_button") == ESP_FAIL, "consumer fails with a pre-initialized controller");
+    EXPECT(s_set_power_calls == 1 && s_dev_deinit_count == 0 && g_esp_board_device_handles[0].ref_count == 1 &&
+               esp_board_runtime_is_initialized("audio_dac"), "consumer failure preserves the existing controller reference");
+    EXPECT(esp_board_device_deinit("audio_dac") == ESP_OK && s_dev_deinit_count == 1,
+           "the controller's original caller can release it");
+    teardown_powered_button();
+}
+
+static void test_device_without_init_skips_power_ctrl(void)
+{
+    setup_powered_button();
+    EXPECT(esp_board_runtime_prepare() == ESP_OK, "prepare powered consumer fixture");
+    esp_board_device_init_func saved_init = s_dev_handle_no_cfg.init;
+    s_dev_handle_no_cfg.init = NULL;
+    EXPECT(esp_board_device_init("gpio_button") == ESP_BOARD_ERR_DEVICE_NO_INIT,
+           "powered consumer reports missing init");
+    EXPECT(s_dev_init_count == 0 && s_set_power_calls == 0, "missing init skips power control");
+    s_dev_handle_no_cfg.init = saved_init;
+    teardown_powered_button();
+}
+
+static void test_partial_device_init_failure_keeps_power_ctrl(void)
+{
+    setup_powered_button();
+    EXPECT(esp_board_device_set_ops("gpio_button", partial_device_init, partial_device_deinit) == ESP_OK,
+           "install powered driver that leaves an unreleased handle");
+    EXPECT(esp_board_device_init("gpio_button") == ESP_FAIL, "partially initialized consumer returns its init error");
+    EXPECT(s_dev_handle_no_cfg.device_handle != NULL && s_dev_handle_no_cfg.ref_count == 0 &&
+               esp_board_runtime_is_initialized("gpio_button"), "partial failure retains the consumer handle and mark");
+    EXPECT(s_set_power_calls == 1 && s_dev_deinit_count == 0 && g_esp_board_device_handles[0].ref_count == 1 &&
+               esp_board_runtime_is_initialized("audio_dac"), "partial failure keeps the auto-initialized controller active");
+    EXPECT(esp_board_device_deinit("audio_dac") == ESP_BOARD_ERR_DEVICE_DEP_IN_USE,
+           "the unreleased consumer handle protects its controller");
 }
 
 static void test_bulk_init_prepares_before_traversal(void)
@@ -2227,7 +2710,24 @@ static void test_failed_revision_prepare_stops_recovery(void)
 }
 #endif  /* HOST_TEST_BOARD_REVISION */
 
+int dev_power_ctrl_sub_custom_init(void *cfg, int cfg_size, void **device_handle);
 int dev_power_ctrl_sub_custom_deinit(void *device_handle);
+
+static int s_real_custom_power_calls;
+
+static int real_custom_set_power(void *context, const char *device_name, bool power_on)
+{
+    (void)context;
+    (void)device_name;
+    (void)power_on;
+    s_real_custom_power_calls++;
+    return ESP_OK;
+}
+
+static const dev_power_ctrl_custom_ops_t s_real_custom_power_ops = {
+    .set_power = real_custom_set_power,
+};
+DEVICE_EXTRA_FUNC_REGISTER(audio_dac, &s_real_custom_power_ops);
 
 static int s_custom_power_cleanup_calls;
 static bool s_custom_power_cleanup_fails;
@@ -2263,7 +2763,7 @@ static int custom_power_test_init(void *cfg, int cfg_size, void **device_handle)
     return ESP_OK;
 }
 
-static void test_custom_power_deinit_retry(void)
+static void test_custom_power_deinit_failure(void)
 {
     host_test_cleanup();
     static const char *const peripherals[] = {"i2c_master"};
@@ -2275,35 +2775,314 @@ static void test_custom_power_deinit_retry(void)
     };
     g_esp_board_devices[0].cfg = &cfg;
     g_esp_board_devices[0].cfg_size = sizeof(cfg);
-    s_custom_power_cleanup_calls = 0;
-    s_custom_power_cleanup_fails = true;
     EXPECT(esp_board_device_set_ops("audio_dac", custom_power_test_init,
                                     dev_power_ctrl_sub_custom_deinit) == ESP_OK, "install real custom power cleanup");
+    EXPECT(esp_board_device_init("audio_dac") == ESP_OK && esp_board_device_deinit("audio_dac") == ESP_OK &&
+               s_custom_power_cleanup_calls == 1 && s_shared_deinit_count == 1,
+           "successful custom cleanup releases its peripheral once");
+    s_custom_power_cleanup_fails = true;
     EXPECT(esp_board_device_init("audio_dac") == ESP_OK, "initialize custom power cleanup fixture");
+    void *allocation = g_esp_board_device_handles[0].device_handle;
     EXPECT(esp_board_device_deinit("audio_dac") == ESP_FAIL, "custom power cleanup failure reaches core");
-    EXPECT(s_shared_deinit_count == 0, "failed custom power cleanup retains peripheral reference");
-    if (s_shared_deinit_count != 0) {
-        return;  /* The broken wrapper has already freed the handle; do not retry it. */
-    }
-    void *handle = NULL;
-    EXPECT(esp_board_device_get_handle("audio_dac", &handle) == ESP_OK && handle != NULL,
-           "failed custom power cleanup retains device handle");
+    EXPECT(s_shared_deinit_count == 1, "failed custom power cleanup retains peripheral reference");
+    void *handle = &s_dev_cfg;
+    EXPECT(esp_board_device_get_handle("audio_dac", &handle) != ESP_OK && handle == NULL,
+           "failed custom power cleanup hides the device handle");
     s_custom_power_cleanup_fails = false;
-    EXPECT(esp_board_device_deinit("audio_dac") == ESP_OK, "custom power cleanup retry succeeds");
-    EXPECT(s_custom_power_cleanup_calls == 2, "custom power cleanup retries original context");
-    EXPECT(s_shared_deinit_count == 1, "successful custom power cleanup releases peripheral once");
-    EXPECT(!esp_board_runtime_is_initialized("audio_dac") &&
-               !esp_board_runtime_is_initialized("i2c_master"), "successful custom power cleanup clears both marks");
+    esp_err_t ret = esp_board_device_deinit("audio_dac");
+    EXPECT(ret == ESP_ERR_INVALID_STATE && s_custom_power_cleanup_calls == 2,
+           "failed custom power cleanup cannot be retried");
+    if (ret == ESP_ERR_INVALID_STATE) {
+        free(allocation);  /* Test teardown for the allocation left by custom_power_test_init. */
+    }
+}
+
+static esp_err_t fail_bus_deinit(void *bus)
+{
+    (void)ops_a_deinit(bus);
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+static int s_panel_deletes;
+static bool s_panel_init_fails;
+
+static int oled_init(void *config, int size, void **out)
+{
+    (void)config;
+    (void)size;
+    void *bus = NULL;
+    int ret = esp_board_periph_ref_handle("i2c_master", &bus);
+    if (ret == ESP_OK) {
+        *out = &s_panel_deletes;
+        if (s_panel_init_fails) {
+            return ESP_FAIL;
+        }
+    }
+    return ret;
+}
+
+static int oled_deinit(void *panel)
+{
+    void *cfg = NULL;
+    EXPECT(esp_board_device_get_config_by_handle(panel, &cfg) == ESP_OK && cfg == g_esp_board_devices[0].cfg,
+           "custom deinit can still resolve the panel configuration");
+    /* Heltec OLED deletes the native panel before dropping its I2C reference. */
+    s_panel_deletes++;
+    return esp_board_periph_unref_handle("i2c_master");
+}
+
+CUSTOM_DEVICE_IMPLEMENT(oled, oled_init, oled_deinit);
+
+static void test_failed_oled_cleanup(bool failed_init)
+{
+    static const dev_custom_base_config_t cfg = {.name = "oled", .type = "custom"};
+    g_esp_board_devices[0].name = g_esp_board_device_handles[0].name = cfg.name;
+    g_esp_board_devices[0].type = g_esp_board_device_handles[0].type = cfg.type;
+    g_esp_board_devices[0].cfg = &cfg;
+    g_esp_board_devices[0].cfg_size = sizeof(cfg);
+    EXPECT(esp_board_device_set_ops("oled", dev_custom_init, dev_custom_deinit) == ESP_OK &&
+               esp_board_periph_set_ops("i2c_master", ops_a_init, fail_bus_deinit) == ESP_OK,
+           "install custom panel and failing I2C cleanup");
+    s_panel_init_fails = failed_init;
+    void *handle = &s_panel_deletes;
+    if (failed_init) {
+        EXPECT(esp_board_device_init("oled") == ESP_FAIL, "custom init returns an error with a retained panel");
+        EXPECT(esp_board_periph_deinit_all() == ESP_ERR_INVALID_STATE && s_ops_a_deinit_count == 0,
+               "bulk peripheral cleanup cannot take a failed device's bus");
+    } else {
+        EXPECT(esp_board_device_init("oled") == ESP_OK &&
+                   esp_board_manager_get_device_handle("oled", &handle) == ESP_OK && handle == &s_panel_deletes,
+               "custom device exposes the native panel");
+        EXPECT(esp_board_manager_deinit_device_by_name("oled") == ESP_ERR_NOT_SUPPORTED &&
+                   s_panel_deletes == 1 && s_ops_a_deinit_count == 1, "I2C release fails after panel deletion");
+    }
+    EXPECT(esp_board_device_find_by_handle(handle) == NULL, "retired panel no longer resolves to a device");
+    EXPECT(esp_board_device_get_handle("oled", &handle) == ESP_BOARD_ERR_DEVICE_NO_HANDLE && handle == NULL,
+           "device lookup clears the retired panel");
+    handle = &s_panel_deletes;
+    EXPECT(esp_board_manager_get_device_handle("oled", &handle) == ESP_BOARD_ERR_MANAGER_DEVICE_NOT_FOUND &&
+               handle == NULL,
+           "manager lookup clears the retired panel");
+    EXPECT(esp_board_device_override_config("oled", &cfg, sizeof(cfg)) == ESP_ERR_INVALID_STATE &&
+               esp_board_device_restore_ops("oled") == ESP_ERR_INVALID_STATE, "panel overrides stay locked");
+    EXPECT(esp_board_device_init("oled") == ESP_ERR_INVALID_STATE &&
+               esp_board_device_deinit("oled") == ESP_ERR_INVALID_STATE, "panel cannot be reused");
+    EXPECT(esp_board_device_deinit_all() != ESP_OK && s_panel_deletes == (failed_init ? 0 : 1) &&
+               s_ops_a_deinit_count == s_panel_deletes,
+           "bulk release reports the failure without repeating panel or bus deletion");
+}
+
+static void test_failed_periph_deinit(void)
+{
+    EXPECT(esp_board_periph_init("i2c_master_1") == ESP_OK &&
+               esp_board_periph_set_ops("i2c_master", ops_a_init, fail_bus_deinit) == ESP_OK &&
+               esp_board_manager_init() == ESP_OK, "start manager with failing bus cleanup");
+    void *bus = NULL;
+    EXPECT(esp_board_periph_ref_handle("i2c_master", &bus) == ESP_OK &&
+               esp_board_periph_unref_handle("i2c_master") == ESP_OK && s_ops_a_deinit_count == 0,
+           "dropping a shared reference leaves the bus active");
+    EXPECT(esp_board_manager_deinit() == ESP_ERR_NOT_SUPPORTED && s_ops_a_deinit_count == 1,
+           "manager reports the first peripheral failure");
+    const char *name = NULL;
+    EXPECT(esp_board_periph_get_name_by_handle(bus, &name) != ESP_OK, "retired bus no longer resolves to a name");
+    EXPECT(esp_board_periph_get_handle("i2c_master", &bus) == ESP_BOARD_ERR_PERIPH_NO_HANDLE && bus == NULL,
+           "failed bus lookup clears the handle");
+    bus = &s_i2c_cfg_a;
+    EXPECT(esp_board_manager_get_periph_handle("i2c_master", &bus) == ESP_BOARD_ERR_MANAGER_PERIPH_NOT_FOUND &&
+               bus == NULL,
+           "manager does not expose the failed bus");
+    bus = &s_i2c_cfg_a;
+    EXPECT(esp_board_periph_ref_handle("i2c_master", &bus) == ESP_ERR_INVALID_STATE && bus == NULL &&
+               esp_board_periph_init("i2c_master") == ESP_ERR_INVALID_STATE &&
+               esp_board_periph_deinit("i2c_master") == ESP_ERR_INVALID_STATE, "bus cannot be reused");
+    EXPECT(esp_board_periph_restore_ops("i2c_master") == ESP_ERR_INVALID_STATE &&
+               esp_board_periph_override_config("i2c_master", &s_i2c_cfg_a, sizeof(s_i2c_cfg_a)) ==
+                   ESP_ERR_INVALID_STATE,
+           "bus overrides stay locked");
+    EXPECT(esp_board_manager_deinit() != ESP_OK && esp_board_periph_get_handle("i2c_master_1", &bus) == ESP_OK &&
+               esp_board_periph_deinit("i2c_master_1") == ESP_OK && s_shared_deinit_count == 1,
+           "repeated manager cleanup preserves the caller's independent reference");
+    EXPECT(esp_board_periph_deinit_all() != ESP_OK && s_ops_a_deinit_count == 1 && s_ops_a_init_count == 1,
+           "bulk cleanup never retries the failed bus");
+}
+
+static void test_preinit_power_failed_init(void)
+{
+    setup_powered_button();
+    EXPECT(esp_board_device_power_ctrl("gpio_button", true) == ESP_OK &&
+               g_esp_board_device_handles[0].ref_count == 1, "pre-init power acquires controller");
+    EXPECT(esp_board_device_set_ops("gpio_button", partial_device_init, partial_device_deinit) == ESP_OK,
+           "install failing driver returning non-NULL handle");
+    EXPECT(esp_board_device_init("gpio_button") == ESP_FAIL && g_esp_board_device_handles[0].ref_count == 2,
+           "failed init with retained handle keeps its own controller reference");
+    EXPECT(esp_board_device_deinit("audio_dac") == ESP_OK && g_esp_board_device_handles[0].ref_count == 1,
+           "caller releases only its pre-init controller reference");
+    EXPECT(esp_board_device_deinit("audio_dac") == ESP_BOARD_ERR_DEVICE_DEP_IN_USE,
+           "failed consumer retains protection over controller");
+    EXPECT(esp_board_device_deinit_all() != ESP_OK && s_dev_deinit_count == 0,
+           "bulk cleanup keeps controller alive for failed powered consumer");
+}
+
+static void test_unacquired_power_dep_rollback_failure(void)
+{
+    static const char *const dependencies[] = {"c_added_device", "missing_dep", "audio_dac"};
+    setup_powered_button();
+    s_dev_no_cfg.next = &s_added_device_desc;
+    s_dev_handle_no_cfg.next = &s_added_device_handle;
+    EXPECT(esp_board_runtime_prepare() == ESP_OK, "prepare unacquired power dependency fixture");
+    s_dev_no_cfg.depends_on = dependencies;
+    s_dev_no_cfg.depends_on_num = 3;
+    s_set_power_failures_remaining = 1;
+    s_partial_deinit_fails = true;
+    EXPECT(esp_board_device_set_ops("c_added_device", powered_device_init, partial_device_deinit) == ESP_OK,
+           "install dependency whose rollback fails");
+    EXPECT(esp_board_device_init("gpio_button") == ESP_BOARD_ERR_DEVICE_NOT_FOUND && s_partial_cleanup_calls == 1,
+           "earlier dependency rollback fails before reaching power_ctrl_device in depends_on");
+    EXPECT(esp_board_device_init("audio_dac") == ESP_OK && esp_board_device_deinit("audio_dac") == ESP_OK,
+           "unacquired controller in depends_on is not pinned by unrelated dependency rollback failure");
+}
+
+static void test_custom_power_unref_failure(void)
+{
+    static const char *const peripherals[] = {"i2c_master"};
+    static const dev_power_ctrl_config_t cfg = {
+        .name = "audio_dac",
+        .type = "power_ctrl",
+        .sub_type = "custom",
+        .sub_cfg.custom = {.periph_names = peripherals, .periph_count = 1},
+    };
     host_test_cleanup();
-    g_esp_board_devices[0].cfg = &s_dev_cfg;
-    g_esp_board_devices[0].cfg_size = sizeof(s_dev_cfg);
+    s_real_custom_power_calls = 0;
+    g_esp_board_devices[0].type = g_esp_board_device_handles[0].type = "power_ctrl";
+    g_esp_board_devices[0].sub_type = "custom";
+    g_esp_board_devices[0].cfg = &cfg;
+    g_esp_board_devices[0].cfg_size = sizeof(cfg);
+    s_dev_no_cfg.power_ctrl_device = "audio_dac";
+    EXPECT(esp_board_device_set_ops("audio_dac", dev_power_ctrl_sub_custom_init,
+                                    dev_power_ctrl_sub_custom_deinit) == ESP_OK &&
+               esp_board_periph_set_ops("i2c_master", ops_a_init, fail_bus_deinit) == ESP_OK,
+           "install real custom power controller over failing I2C peripheral");
+    EXPECT(esp_board_device_init("gpio_button") == ESP_OK && s_real_custom_power_calls == 1,
+           "powered consumer initializes through custom power controller");
+    EXPECT(esp_board_device_deinit("gpio_button") == ESP_ERR_NOT_SUPPORTED && s_ops_a_deinit_count == 1,
+           "custom power controller propagates peripheral unref failure to consumer deinit");
+    EXPECT(esp_board_device_init("audio_dac") == ESP_ERR_INVALID_STATE &&
+               esp_board_device_init("gpio_button") == ESP_ERR_INVALID_STATE,
+           "failed custom power controller blocks unpowered consumer reinitialization");
+    void *handle = &s_dev_cfg;
+    EXPECT(esp_board_device_get_handle("gpio_button", &handle) == ESP_BOARD_ERR_DEVICE_NO_HANDLE && handle == NULL,
+           "consumer exposes no handle after failed power controller cleanup");
+}
+
+static void test_repeated_init_power_callback_reentrant_deinit(void)
+{
+    setup_powered_button();
+    EXPECT(esp_board_device_set_ops("gpio_button", dev_ops_a_init, dev_ops_a_deinit) == ESP_OK,
+           "install countable consumer driver");
+    EXPECT(esp_board_device_init("gpio_button") == ESP_OK && s_dev_ops_a_init_count == 1 &&
+               s_dev_ops_a_deinit_count == 0, "initial powered consumer init");
+    EXPECT(esp_board_device_power_ctrl("gpio_button", false) == ESP_OK && !s_supply_on,
+           "explicit power-off keeps consumer alive");
+    s_deinit_on_power = true;
+    EXPECT(esp_board_device_init("gpio_button") == ESP_OK,
+           "repeated init succeeds when power callback reentrantly calls deinit");
+    void *handle = NULL;
+    EXPECT(s_dev_handle_no_cfg.ref_count == 1 && s_dev_ops_a_deinit_count == 0 &&
+               esp_board_device_get_handle("gpio_button", &handle) == ESP_OK && handle != NULL,
+           "reentrant deinit keeps the consumer driver and handle alive");
+    EXPECT(esp_board_device_deinit("gpio_button") == ESP_OK && s_dev_ops_a_deinit_count == 1,
+           "final deinit releases the consumer cleanly");
+    teardown_powered_button();
+}
+
+static int nested_dep_consumer_init(void *cfg, int cfg_size, void **device_handle)
+{
+    if (esp_board_device_init("audio_dac") != ESP_OK) {
+        return ESP_FAIL;
+    }
+    return dev_ops_a_init(cfg, cfg_size, device_handle);
+}
+
+static int nested_dep_consumer_deinit(void *device_handle)
+{
+    esp_err_t ret = esp_board_device_deinit("audio_dac");
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    return dev_ops_a_deinit(device_handle);
+}
+
+static void test_deinit_callback_releases_declared_dependency(void)
+{
+    static const char *const deps[] = {"audio_dac"};
+    host_test_cleanup();
+    s_dev_no_cfg.next = &s_added_device_desc;
+    s_dev_handle_no_cfg.next = &s_added_device_handle;
+    s_dev_no_cfg.depends_on = deps;
+    s_dev_no_cfg.depends_on_num = 1;
+    s_added_device_desc.depends_on = deps;
+    s_added_device_desc.depends_on_num = 1;
+    EXPECT(esp_board_device_set_ops("gpio_button", nested_dep_consumer_init, nested_dep_consumer_deinit) == ESP_OK,
+           "install consumer that also releases its declared dependency");
+    EXPECT(esp_board_device_init("c_added_device") == ESP_OK && g_esp_board_device_handles[0].ref_count == 1,
+           "peer consumer acquires shared dependency");
+    EXPECT(esp_board_device_init("gpio_button") == ESP_OK && g_esp_board_device_handles[0].ref_count == 3,
+           "consumer and depends_on add two references while peer holds one");
+    EXPECT(esp_board_device_init("audio_dac") == ESP_OK && g_esp_board_device_handles[0].ref_count == 4 &&
+               esp_board_device_deinit("audio_dac") == ESP_OK && g_esp_board_device_handles[0].ref_count == 3,
+           "paired direct init/deinit releases only the caller's own reference");
+    EXPECT(esp_board_device_deinit("gpio_button") == ESP_OK && g_esp_board_device_handles[0].ref_count == 1 &&
+               s_dev_deinit_count == 0 && s_dev_ops_a_deinit_count == 1,
+           "consumer releases both its direct and declared dependency refs while peer remains active");
+    EXPECT(esp_board_device_deinit("audio_dac") == ESP_BOARD_ERR_DEVICE_DEP_IN_USE &&
+               g_esp_board_device_handles[0].ref_count == 1,
+           "shared dependency stays protected for remaining peer consumer");
+    EXPECT(esp_board_device_deinit("c_added_device") == ESP_OK && g_esp_board_device_handles[0].ref_count == 0 &&
+               s_dev_deinit_count == 1, "peer release destroys shared dependency once");
+    s_dev_no_cfg.next = NULL;
+    s_dev_handle_no_cfg.next = NULL;
+    s_dev_no_cfg.depends_on = NULL;
+    s_dev_no_cfg.depends_on_num = 0;
+    s_added_device_desc.depends_on = NULL;
+    s_added_device_desc.depends_on_num = 0;
+    host_test_cleanup();
 }
 
 int main(int argc, char **argv)
 {
     if (argc == 2) {
-        if (strcmp(argv[1], "failed-device-init") == 0) {
+        if (strcmp(argv[1], "failed-oled-init") == 0) {
+            test_failed_oled_cleanup(true);
+        } else if (strcmp(argv[1], "failed-oled-deinit") == 0) {
+            test_failed_oled_cleanup(false);
+        } else if (strcmp(argv[1], "failed-periph-deinit") == 0) {
+            test_failed_periph_deinit();
+        } else if (strcmp(argv[1], "failed-preinit-power-init") == 0) {
+            test_preinit_power_failed_init();
+        } else if (strcmp(argv[1], "failed-unacquired-power-dep") == 0) {
+            test_unacquired_power_dep_rollback_failure();
+        } else if (strcmp(argv[1], "failed-custom-power-unref") == 0) {
+            test_custom_power_unref_failure();
+        } else if (strcmp(argv[1], "failed-custom-power-deinit") == 0) {
+            test_custom_power_deinit_failure();
+        } else if (strcmp(argv[1], "failed-powered-device-deinit") == 0) {
+            test_cleanup_keeps_power_controller();
+        } else if (strcmp(argv[1], "failed-power-rollback") == 0) {
+            test_failed_controller_release(true);
+        } else if (strcmp(argv[1], "failed-dual-binding") == 0) {
+            test_failed_controller_release(false);
+        } else if (strcmp(argv[1], "failed-unpowered-device") == 0) {
+            test_failed_device_without_power_ref();
+        } else if (strcmp(argv[1], "failed-dependency-release") == 0) {
+            test_failed_dependency_release(false);
+        } else if (strcmp(argv[1], "failed-powered-dependency-release") == 0) {
+            test_failed_dependency_release(true);
+        } else if (strcmp(argv[1], "failed-dependency-rollback") == 0) {
+            test_dependency_init_failure(true);
+        } else if (strcmp(argv[1], "failed-device-init") == 0) {
             test_failed_device_init_retains_resources();
+        } else if (strcmp(argv[1], "failed-powered-device-init") == 0) {
+            test_partial_device_init_failure_keeps_power_ctrl();
         } else if (strcmp(argv[1], "failed-legacy-periph-init") == 0) {
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
@@ -2379,6 +3158,7 @@ int main(int argc, char **argv)
     test_mark_blocks_free_during_driver_init();
     test_size_mismatch_stores_caller_bytes();
     test_deinit_keeps_sidecar_after_init();
+    test_manager_deinit_manual_device();
     test_periph_ops_isolation();
     test_periph_config_copy_and_get();
     test_periph_restore_falls_back_to_board();
@@ -2401,13 +3181,30 @@ int main(int argc, char **argv)
     test_null_task_prepare_rejected();
     test_concurrent_prepare_rejected();
     test_clean_peripheral_init_failure();
-    test_dependency_init_failure();
-    test_cleanup_keeps_power_controller();
+    test_dependency_init_failure(false);
+    test_repeated_device_init_retries_power_on(false);
+    test_repeated_device_init_retries_power_on(true);
+    test_preinit_power_reference();
+    test_power_controller_reference_limit();
+    test_power_callback_reuses_reference();
+    test_repeated_init_power_callback_reentrant_deinit();
+    test_deinit_callback_releases_declared_dependency();
+    test_power_switch_from_driver_init();
+    test_shared_power_only();
+    test_explicit_power_switch_before_reuse();
+    for (int order = 0; order < 4; order++) {
+        test_shared_power_controller(true, order & 1, order & 2);
+        test_shared_power_controller(false, order & 1, order & 2);
+    }
+    test_power_failure_with_shared_dependency();
+    test_clean_device_init_failure_rolls_back_power_ctrl();
+    test_dependency_failure_rolls_back_power_ctrl();
+    test_failed_init_keeps_active_power_ctrl();
+    test_device_without_init_skips_power_ctrl();
 #ifdef HOST_TEST_BOARD_REVISION
     test_generated_revision_rejects_active_resources();
 #endif  /* HOST_TEST_BOARD_REVISION */
 
-    test_custom_power_deinit_retry();
     if (s_failures != 0) {
         fprintf(stderr, "%d host runtime tests failed\n", s_failures);
         return 1;

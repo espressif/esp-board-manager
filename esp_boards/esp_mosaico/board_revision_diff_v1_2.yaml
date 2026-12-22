@@ -36,11 +36,16 @@ devices:
 
   - name: audio_dac
     power_ctrl_device: null
+    depends_on: lcd_power_ctrl
 
   - name: audio_adc
     power_ctrl_device: null
+    depends_on: lcd_power_ctrl
 
   - name: display_lcd
     depends_on: lcd_power_ctrl
     config:
       lcd_panel_config: {reset_gpio_num: 44}
+
+  - name: lcd_touch
+    depends_on: lcd_power_ctrl

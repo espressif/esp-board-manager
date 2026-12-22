@@ -23,6 +23,7 @@ import tempfile
 from contextlib import contextmanager
 from importlib.abc import MetaPathFinder
 from pathlib import Path
+from string import Template
 from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Tuple
 
 try:
@@ -69,6 +70,7 @@ from esp_bmgr_py.bmgr_discovery import (
     is_bmgr_component as _is_bmgr_component_impl,
     load_project_manifests as _load_project_manifests_impl,
     resolve_declared_local_bmgr as _resolve_declared_local_bmgr_impl,
+    resolve_manifest_relative_path as _resolve_manifest_relative_path,
 )
 from esp_bmgr_py.bmgr_manifest import (
     CANONICAL_BMGR_KEY,
@@ -1151,16 +1153,50 @@ def _load_download_dependency(manifest_path: Path) -> Any:
     return _sanitize_download_dependency(dependency)
 
 
-def _download_bmgr_component(project_path: Path, dependency: Any) -> None:
-    """Fetch esp_board_manager using a throwaway manifest that declares only bmgr.
+def _load_main_board_dependencies(project_path: Path) -> Dict[str, Any]:
+    """Copy the main manifest's board dependencies for use in the bootstrap solve."""
+    manifest_path = _find_manifest_file(project_path)
+    if manifest_path is None:
+        return {}
 
-    ``_sanitize_download_dependency`` restricts the payload to registry-relevant keys
-    (``version`` / ``require`` / ``registry_url`` / ``service_url`` / ``pre_release``) so
-    ``matches:`` / ``rules:`` conditions are implicitly dropped -- the Direct Path
-    treats the user's declaration as unconditional intent. The temporary manifest and
-    its lock file live inside a ``TemporaryDirectory`` so we never mutate the project's
-    own ``dependencies.lock``; only the actual component lands under the project's
-    ``managed_components/``.
+    board_dependencies = {}
+    for name, dependency in _load_dependencies(manifest_path).items():
+        if not isinstance(name, str):
+            continue
+        # Follow BMGR's board scan naming convention. The generator itself is
+        # not available yet when assist bootstraps esp_board_manager.
+        slug = name.rsplit('/', 1)[-1].lower()
+        if 'board_manager' in slug or not (
+            slug.endswith(('_boards', '_board')) or '_boards_' in slug or '_board_' in slug
+        ):
+            continue
+
+        if isinstance(dependency, Mapping) and not dependency.get('git'):
+            dependency = dict(dependency)
+            for field in ('override_path', 'path'):
+                raw_path = dependency.get(field)
+                if isinstance(raw_path, str) and raw_path:
+                    try:
+                        path = Template(raw_path).substitute(os.environ)
+                    except (KeyError, ValueError):
+                        # Component Manager reports invalid substitutions if the
+                        # dependency is active for the current configuration.
+                        continue
+                    resolved = _resolve_manifest_relative_path(manifest_path, path)
+                    dependency[field] = str(resolved).replace('$', '$$')
+
+        board_dependencies[name] = dependency
+
+    return board_dependencies
+
+
+def _download_bmgr_component(project_path: Path, dependency: Any) -> None:
+    """Fetch esp_board_manager using a throwaway manifest with board dependencies.
+
+    An explicit bmgr command makes the esp_board_manager dependency unconditional.
+    Board declarations from the main manifest retain their source and conditions.
+    Component Manager writes the bootstrap lock beside the temporary manifest
+    and downloads managed components to the project.
     """
     try:
         from idf_component_manager.dependencies import download_project_dependencies
@@ -1188,6 +1224,7 @@ def _download_bmgr_component(project_path: Path, dependency: Any) -> None:
             manifest_payload = {
                 'dependencies': {
                     CANONICAL_BMGR_KEY: sanitized,
+                    **_load_main_board_dependencies(project_path),
                 }
             }
             temp_manifest.write_text(

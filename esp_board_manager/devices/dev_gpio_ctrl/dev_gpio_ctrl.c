@@ -71,7 +71,9 @@ int dev_gpio_ctrl_init(void *cfg, int cfg_size, void **device_handle)
     return 0;
 
 cleanup:
-    esp_board_periph_unref_handle(config->gpio_name);
+    if (esp_board_periph_unref_handle(config->gpio_name) != ESP_OK) {
+        *device_handle = gpio_handle;
+    }
     return err;
 }
 
@@ -90,10 +92,16 @@ int dev_gpio_ctrl_deinit(void *device_handle)
     }
 
     dev_gpio_ctrl_config_t *cfg = NULL;
-    esp_board_device_get_config_by_handle(device_handle, (void **)&cfg);
+    esp_err_t ret = esp_board_device_get_config_by_handle(device_handle, (void **)&cfg);
     int gpio_num = gpio_handle->gpio_num;
-    if (cfg) {
-        esp_board_periph_unref_handle(cfg->gpio_name);
+    if (ret != ESP_OK || cfg == NULL) {
+        ESP_LOGE(TAG, "Failed to get GPIO control configuration");
+        return ret != ESP_OK ? ret : ESP_ERR_INVALID_STATE;
+    }
+    ret = esp_board_periph_unref_handle(cfg->gpio_name);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to release GPIO peripheral '%s': %s", cfg->gpio_name, esp_err_to_name(ret));
+        return ret;
     }
 
     ESP_LOGI(TAG, "GPIO control device gpio %d deinitialized", gpio_num);

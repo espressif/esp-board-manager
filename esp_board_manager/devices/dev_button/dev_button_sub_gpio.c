@@ -5,6 +5,7 @@
  * See LICENSE file for details.
  */
 
+#include <stdbool.h>
 #include "esp_log.h"
 #include "esp_board_periph.h"
 #include "esp_board_device.h"
@@ -14,11 +15,13 @@
 #include "button_gpio.h"
 
 static const char *TAG = "DEV_BUTTON_SUB_GPIO";
+static uint8_t s_gpio_button_rollback_failed_handle;
 
 int dev_button_sub_gpio_init(void *cfg, int cfg_size, void **device_handle)
 {
     // Get GPIO handle and config from board manager
     const dev_button_config_t *config = (const dev_button_config_t *)cfg;
+    bool rollback_failed = false;
     button_handle_t btn_handle = NULL;
     periph_gpio_handle_t *gpio_handle = NULL;
     esp_err_t ret = esp_board_periph_ref_handle(config->sub_cfg.gpio.gpio_name, (void **)&gpio_handle);
@@ -64,10 +67,15 @@ int dev_button_sub_gpio_init(void *cfg, int cfg_size, void **device_handle)
     *device_handle = button_handles;
     return 0;
 cleanup:
-    if (btn_handle) {
-        iot_button_delete(btn_handle);
+    if (btn_handle && iot_button_delete(btn_handle) != ESP_OK) {
+        rollback_failed = true;
     }
-    esp_board_periph_unref_handle(config->sub_cfg.gpio.gpio_name);
+    if (esp_board_periph_unref_handle(config->sub_cfg.gpio.gpio_name) != ESP_OK) {
+        rollback_failed = true;
+    }
+    if (rollback_failed) {
+        *device_handle = &s_gpio_button_rollback_failed_handle;
+    }
     return -1;
 }
 
@@ -79,23 +87,29 @@ int dev_button_sub_gpio_deinit(void *device_handle)
     }
 
     dev_button_handles_t *button_handles = (dev_button_handles_t *)device_handle;
+    esp_err_t ret = ESP_OK;
+    esp_err_t err;
     if (button_handles->button_handles[0]) {
-        iot_button_delete(button_handles->button_handles[0]);
+        ret = iot_button_delete(button_handles->button_handles[0]);
         button_handles->button_handles[0] = NULL;
     }
 
     // Unreference GPIO peripheral handle
     dev_button_config_t *cfg = NULL;
-    esp_err_t ret = esp_board_device_get_config_by_handle(device_handle, (void **)&cfg);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to get button config: %s", esp_err_to_name(ret));
+    err = esp_board_device_get_config_by_handle(device_handle, (void **)&cfg);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to get button config: %s", esp_err_to_name(err));
+        ret = ret != ESP_OK ? ret : err;
     }
     if (cfg && cfg->sub_cfg.gpio.gpio_name) {
-        esp_board_periph_unref_handle(cfg->sub_cfg.gpio.gpio_name);
+        err = esp_board_periph_unref_handle(cfg->sub_cfg.gpio.gpio_name);
+        ret = ret != ESP_OK ? ret : err;
     }
     free(device_handle);
-    ESP_LOGI(TAG, "Successfully deinitialized  GPIO button");
-    return ret == ESP_OK ? 0 : -1;
+    if (ret == ESP_OK) {
+        ESP_LOGI(TAG, "Successfully deinitialized  GPIO button");
+    }
+    return ret;
 }
 
 ESP_BOARD_SUBTYPE_ENTRY_IMPLEMENT(button, gpio, dev_button_sub_gpio_init, dev_button_sub_gpio_deinit);

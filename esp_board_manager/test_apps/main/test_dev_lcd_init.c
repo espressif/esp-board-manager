@@ -5,8 +5,10 @@
  * See LICENSE file for details.
  */
 
+#include <inttypes.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/param.h>
 #include "esp_err.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_log.h"
@@ -20,6 +22,9 @@
 #endif  /* CONFIG_ESP_BOARD_DEV_LCD_TOUCH_SUPPORT */
 #include "esp_lcd_types.h"
 #include "esp_board_manager_includes.h"
+#ifdef CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUB_SPI_SUPPORT
+#include "periph_spi.h"
+#endif  /* CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUB_SPI_SUPPORT */
 #include "bmgr_test_names.h"
 #include "test_dev_lcd_lvgl.h"
 
@@ -32,6 +37,11 @@
 #define LVGL_TASK_STACK_SIZE     (10 * 1024)
 #define LVGL_TASK_PRIORITY       5
 #define LVGL_FALLBACK_BUF_LINES  20
+
+#ifdef CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUB_SPI_SUPPORT
+#define LCD_SPI_MAX_TRANSFER_BYTES  32767U
+#define LCD_RGB565_BYTES_PER_PIXEL  2U
+#endif  /* CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUB_SPI_SUPPORT */
 
 #if defined(CONFIG_ESP_BOARD_DEV_LCD_TOUCH_SUPPORT) && LVGL_VERSION_MAJOR >= 9
 typedef struct {
@@ -51,6 +61,23 @@ static esp_lcd_touch_handle_t tp = NULL;
 #endif  /* CONFIG_ESP_BOARD_DEV_LCD_TOUCH_SUPPORT */
 static lv_display_t *disp = NULL;
 static lv_indev_t *touch_indev = NULL;
+
+// esp_lvgl_port provides no user data for the single test display's rounder.
+static uint16_t lcd_align_x;
+static uint16_t lcd_align_y;
+
+static void lcd_round_area(lv_area_t *area)
+{
+    // LVGL passes a clipped rectangle with inclusive end coordinates.
+    if (lcd_align_x > 1) {
+        area->x1 -= area->x1 % lcd_align_x;
+        area->x2 += lcd_align_x - 1 - area->x2 % lcd_align_x;
+    }
+    if (lcd_align_y > 1) {
+        area->y1 -= area->y1 % lcd_align_y;
+        area->y2 += lcd_align_y - 1 - area->y2 % lcd_align_y;
+    }
+}
 
 #if defined(CONFIG_ESP_BOARD_DEV_LCD_TOUCH_SUPPORT) && LVGL_VERSION_MAJOR >= 9
 /* Accessed only while holding the LVGL port lock. */
@@ -246,6 +273,50 @@ esp_err_t test_dev_lcd_lvgl_init(void)
         lvgl_double_buffer = false;
 #endif  /* CONFIG_SPIRAM */
 
+#ifdef CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUB_SPI_SUPPORT
+        if (strcmp(lcd_cfg->sub_type, ESP_BOARD_DEVICE_LCD_SUB_TYPE_SPI) == 0 && lcd_cfg->lcd_width > 0) {
+            size_t bus_max_bytes = SPI_MAX_DMA_LEN;
+            const char *spi_name = lcd_cfg->sub_cfg.spi.spi_name;
+            periph_spi_config_t *spi_cfg = NULL;
+            if (spi_name != NULL &&
+                esp_board_manager_get_periph_config(spi_name, (void **)&spi_cfg) == ESP_OK && spi_cfg != NULL) {
+                if (spi_cfg->spi_bus_config.max_transfer_sz > 0) {
+                    bus_max_bytes = (size_t)spi_cfg->spi_bus_config.max_transfer_sz;
+                } else {
+                    // One DMA descriptor is the default, and its capacity depends on alignment.
+                    (void)spi_bus_get_max_transaction_len(spi_cfg->spi_port, &bus_max_bytes);
+                }
+            }
+
+            // Stay within the 18-bit SPI data length to avoid ESP-IDF's SCT auto-split.
+            uint32_t max_transfer_bytes = MIN(LCD_SPI_MAX_TRANSFER_BYTES, bus_max_bytes);
+            uint32_t bytes_per_line = (uint32_t)lcd_cfg->lcd_width * LCD_RGB565_BYTES_PER_PIXEL;
+            uint32_t max_lines = max_transfer_bytes / bytes_per_line;
+            if (max_lines >= 2 && lcd_cfg->area_align_y <= 1) {
+                // Preserve even SPI strip heights for boards without a declared alignment.
+                max_lines &= ~1U;
+            } else if (max_lines == 0) {
+                ESP_LOGW(TAG, "One LCD line (%" PRIu32 " bytes) exceeds SPI transfer limit (%" PRIu32 " bytes)",
+                         bytes_per_line, max_transfer_bytes);
+                max_lines = 1U;
+            }
+            lvgl_buffer_pixels = MIN(lvgl_buffer_pixels, (uint32_t)lcd_cfg->lcd_width * max_lines);
+        }
+#endif  /* CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUB_SPI_SUPPORT */
+
+        lcd_align_x = lcd_cfg->area_align_x;
+        lcd_align_y = lcd_cfg->area_align_y;
+        if (lcd_align_y > 1) {
+            // LVGL must fit at least one full-width aligned strip in the draw buffer.
+            uint32_t strip_pixels = (uint32_t)lcd_cfg->lcd_width * lcd_align_y;
+            if (strip_pixels == 0 || lvgl_buffer_pixels < strip_pixels) {
+                ESP_LOGE(TAG, "LCD draw buffer cannot fit %u aligned rows", lcd_align_y);
+                ret = ESP_ERR_INVALID_SIZE;
+                goto cleanup;
+            }
+            lvgl_buffer_pixels -= lvgl_buffer_pixels % strip_pixels;
+        }
+
         lvgl_port_display_cfg_t disp_cfg = {
             .io_handle = io_handle,
             .panel_handle = panel_handle,
@@ -254,6 +325,7 @@ esp_err_t test_dev_lcd_lvgl_init(void)
             .hres = lcd_cfg->lcd_width,
             .vres = lcd_cfg->lcd_height,
             .monochrome = false,
+            .rounder_cb = (lcd_align_x > 1 || lcd_align_y > 1) ? lcd_round_area : NULL,
             .rotation = {
                 .swap_xy = lcd_cfg->swap_xy,
                 .mirror_x = lcd_cfg->mirror_x,

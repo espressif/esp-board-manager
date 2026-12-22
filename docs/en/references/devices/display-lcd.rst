@@ -348,6 +348,46 @@ The ``parlio`` mode uses ``esp_lcd_new_panel_io_parl`` to create the panel IO, a
 Full Field Reference
 --------------------
 
+Panel Orientation and Offsets
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Some panels display only part of the controller's display memory. Specify the pixel offsets of the visible area's top-left corner in the ``display_lcd`` device's ``config`` block. In this example, the visible area starts at column 40 and row 52 after the axes are swapped.
+
+.. code-block:: yaml
+
+    config:
+      swap_xy: true
+      mirror_x: false
+      mirror_y: true
+      x_gap: 40
+      y_gap: 52
+
+All LCD subtypes accept these fields. BMGR requests mirroring and axis swapping before calling ``esp_lcd_panel_set_gap()``. Specify ``x_gap`` and ``y_gap`` in the final display orientation. BMGR passes both values unchanged. The offsets leave the display resolution unchanged. Applications should draw from the logical origin without adding the offsets again.
+
+The three orientation options default to ``false``. Each offset is an integer from 0 to 65535 pixels and defaults to 0. When both offsets are zero, BMGR skips the call and preserves any offsets set by the panel factory. If the panel driver lacks a requested operation or the operation fails, BMGR logs a warning and continues initialization.
+
+DSI panels use the same orientation options. The supported operations depend on the panel driver. Configure the orientation of the touch device separately.
+
+.. _display-lcd-area-config:
+
+Refresh Area and TE
+^^^^^^^^^^^^^^^^^^^
+
+All LCD subtypes accept these optional fields under ``config`` in ``board_devices.yaml``. The values shown are the defaults.
+
+.. code-block:: yaml
+
+    config:
+      area_align_x: 1  # Alignment of the X start coordinate and width, in pixels
+      area_align_y: 1  # Alignment of the Y start coordinate and height, in pixels
+      te_gpio_num: -1  # [IO] GPIO wired to the panel's tearing effect (TE) output
+
+Each alignment value must be a positive integer that evenly divides the corresponding panel resolution. A value of ``1`` allows any whole-pixel coordinate and size on that axis. For ``te_gpio_num``, use ``-1`` to leave the wiring unspecified or a valid input GPIO for the target SoC, including GPIO 0 where supported.
+
+Use :cpp:func:`esp_board_manager_get_device_config` to read the same fields from ``dev_display_lcd_config_t``. Apply the alignment before rendering a partial update. To synchronize transfers with TE, the application must ensure the panel has TE output enabled, configure the GPIO as an input, and schedule transfers using that signal.
+
+Existing board files can omit these fields and use the defaults. Older generators ignore the fields. After upgrading BMGR, regenerate the board configuration with ``idf.py bmgr -b <board>`` and rebuild.
+
 .. _display-lcd-dsi-full:
 
 DSI Full Fields
@@ -367,6 +407,11 @@ DSI Full Fields
       dependencies:
         espressif/esp_lcd_generic: "*"  # [TO_BE_CONFIRMED] Component dependency for the LCD chip
       config:
+        swap_xy: false
+        mirror_x: false
+        mirror_y: false
+        x_gap: 0
+        y_gap: 0
         invert_color: false  # Invert color flag (default: false)
         need_reset: true                          # Whether to reset the LCD panel during initialization (default: true)
         reset_gpio_num: 27                        # [IO] GPIO pin for reset signal (use -1 if RST not from SoC)
@@ -378,7 +423,7 @@ DSI Full Fields
         # Valid values:
         # - LCD_RGB_DATA_ENDIAN_BIG
         # - LCD_RGB_DATA_ENDIAN_LITTLE
-        bits_per_pixel: 24                        # [TO_BE_CONFIRMED] Bits per pixel (24bpp, RGB888)
+        bits_per_pixel: 16                        # [TO_BE_CONFIRMED] Bits per pixel (default: derived from dpi_config color format, 16 for RGB565)
         reset_active_high: 0                      # Reset pin active level (0 = active low)
 
         # DBI interface configuration (command/parameter transfer)
@@ -1001,47 +1046,14 @@ Full-screen or full-width row refreshes display normally on the physical panel. 
 Cause
 ~~~~~
 
-Some SPI/QSPI LCD controllers, such as CO5300, require the start coordinates and dimensions of the GRAM partial-refresh window to be aligned to 2-pixel or 4-pixel boundaries. The window is set by the column-address command ``0x2A`` (CASET) and the row-address command ``0x2B`` (RASET). The start coordinates are ``x1`` and ``y1``. The dimensions are ``width`` and ``height``.
-
-When an unaligned dirty area is flushed over DMA, the controller wraps each row at the aligned column width, but each line contains fewer pixels. Each scanline shifts by 1 to 3 pixels relative to the previous line. A full-screen or full-width refresh sends a full column window on every line, so the image stays aligned. The shift occurs while the controller writes GRAM. The software shadow framebuffer still stores pixels at their logical coordinates, so a screenshot does not show the skew.
+Some SPI/QSPI LCD controllers require aligned start coordinates and dimensions for partial writes to display memory. The column-address command ``0x2A`` (CASET) and row-address command ``0x2B`` (RASET) set the write window. The horizontal and vertical alignment can differ. If the window width differs from the number of pixels sent per row, successive rows shift on the physical panel. The software shadow framebuffer still stores pixels at their logical coordinates.
 
 Solution
 ~~~~~~~~
 
-Register an area-rounding callback in the upper graphics layer, and expand the refresh area to an aligned boundary before flushing. Call ``esp_lv_adapter_set_area_rounder_cb``, or modify the invalidated area in an LVGL ``LV_EVENT_INVALIDATE_AREA`` callback. Round ``x1`` and ``y1`` down to a multiple of 4, and round ``x2`` and ``y2`` up to ``4 * k - 1``. Clamp the result to ``[0, lcd_width - 1]`` and ``[0, lcd_height - 1]``. ``lcd_width`` and ``lcd_height`` are the panel resolution in pixels.
+Set ``area_align_x`` and ``area_align_y`` to match the panel requirements. Use these values to expand each dirty area to the required boundaries before the graphics library renders the pixels. See :ref:`display-lcd-area-config` for the field constraints and ``esp_board_manager/examples/display_lvgl`` for the LVGL example.
 
-The callback below matches ``esp_lv_adapter_set_area_rounder_cb``. For ``LV_EVENT_INVALIDATE_AREA``, obtain the ``lv_area_t`` from ``lv_event_get_param()`` and apply the same rounding. The example uses 4-pixel alignment. If the controller only requires 2-pixel alignment, replace ``~3`` and ``| 3`` with ``~1`` and ``| 1``.
-
-.. code-block:: c
-
-   /* lcd_width and lcd_height are the panel resolution in pixels. */
-   static int32_t clamp_axis(int32_t value, int32_t max_value)
-   {
-       if (value < 0) {
-           return 0;
-       }
-       if (value > max_value) {
-           return max_value;
-       }
-       return value;
-   }
-
-   static void round_area_4px(lv_area_t *area, void *user_data)
-   {
-       (void)user_data;
-       const int32_t max_x = lcd_width - 1;
-       const int32_t max_y = lcd_height - 1;
-
-       area->x1 = clamp_axis(area->x1, max_x) & ~3;
-       area->y1 = clamp_axis(area->y1, max_y) & ~3;
-
-       int32_t x2 = clamp_axis(area->x2, max_x) | 3;
-       int32_t y2 = clamp_axis(area->y2, max_y) | 3;
-       area->x2 = x2 > max_x ? max_x : x2;
-       area->y2 = y2 > max_y ? max_y : y2;
-   }
-
-   ESP_ERROR_CHECK(esp_lv_adapter_set_area_rounder_cb(disp, round_area_4px, NULL));
+For example, ESP-Mosaico specifies 4-pixel horizontal and 2-pixel vertical alignment for its CO5300 panel. LVGL includes both endpoints, so a rectangle from (5, 3) to (10, 8) expands to (4, 2) through (11, 9). With ``esp_lvgl_adapter``, register the callback with ``esp_lv_adapter_set_area_rounder_cb``. With ``esp_lvgl_port``, set ``lvgl_port_display_cfg_t.rounder_cb``.
 
 .. _display-lcd-api:
 

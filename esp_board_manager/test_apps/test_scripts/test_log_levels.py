@@ -27,12 +27,12 @@ class TestValidLogLevels:
 class TestLogLevelOutput:
     """Test that log levels affect output verbosity"""
 
-    def test_info_keeps_roots_and_scan_sources(self, run_bmgr_cmd):
+    def test_info_keeps_roots_and_scan_sources(self, run_bmgr_cmd, bmgr_root, test_project_dir):
         result = run_bmgr_cmd(['-l', '--log-level', 'INFO'])
         assert result.returncode == 0
         out = result.stdout + result.stderr
-        assert 'Using script directory as root directory:' in out
-        assert 'Using project directory:' in out or 'Using user-specified project directory:' in out
+        assert f'Board Manager component directory: {bmgr_root.resolve()}' in out
+        assert f'Using project directory: {test_project_dir.resolve()}' in out
         assert 'espressif/esp_boards' in out
         assert 'Board Components:' in out
         assert SCAN_EXPAND not in out
@@ -46,11 +46,11 @@ class TestLogLevelOutput:
         assert FOUND_VALID_BOARD in out
         assert out.count(FOUND_VALID_BOARD) > 1
 
-    def test_info_generation_keeps_board_path_not_yaml_dump(self, run_bmgr_cmd, valid_board):
+    def test_info_generation_keeps_board_path_not_yaml_dump(self, run_bmgr_cmd, valid_board, bmgr_root):
         result = run_bmgr_cmd(['-b', valid_board, '--kconfig-only', '--log-level', 'INFO'])
         assert result.returncode == 0
         out = result.stdout + result.stderr
-        assert 'Using script directory as root directory:' in out
+        assert f'Board Manager component directory: {bmgr_root.resolve()}' in out
         assert 'Board path:' in out
         assert valid_board in out
         assert re.search(r'Found \d+ board\(s\)\.', out)

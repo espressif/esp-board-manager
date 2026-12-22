@@ -23,6 +23,9 @@ static bool should_skip_case(const bmgr_test_case_t *test_case, const char *grou
     if (group != NULL && group[0] != '\0' && strcmp(test_case->group, group) != 0) {
         return true;
     }
+    if (test_case->flags & BMGR_TEST_CASE_FLAG_SINGLE_ONLY) {
+        return true;
+    }
     if (!include_manual && (test_case->flags & (BMGR_TEST_CASE_FLAG_MANUAL | BMGR_TEST_CASE_FLAG_DESTRUCTIVE))) {
         return true;
     }

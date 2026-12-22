@@ -7,9 +7,11 @@
 VERSION = 'v1.0.0'
 
 import logging
+import re
 
 from generators.utils.idf_enum import resolve_idf_macro
 from generators.utils.idf_version import get_idf_version
+from generators.utils.soc_capability_query import current_soc
 
 KNOWN_LCD_CLK_SRC = frozenset((
     'LCD_CLK_SRC_DEFAULT',
@@ -39,9 +41,11 @@ logger = logging.getLogger(__name__)
 
 DEV_DISPLAY_LCD_IO_LIST = {
     'dsi': [
+        'te_gpio_num',
         'reset_gpio_num',
     ],
     'i80': [
+        'te_gpio_num',
         'dc_gpio_num',
         'wr_gpio_num',
         'data_gpio_nums',
@@ -49,11 +53,13 @@ DEV_DISPLAY_LCD_IO_LIST = {
         'reset_gpio_num',
     ],
     'spi': [
+        'te_gpio_num',
         'cs_gpio_num',
         'dc_gpio_num',
         'reset_gpio_num',
     ],
     'parlio': [
+        'te_gpio_num',
         'dc_gpio_num',
         'clk_gpio_num',
         'cs_gpio_num',
@@ -61,6 +67,7 @@ DEV_DISPLAY_LCD_IO_LIST = {
         'reset_gpio_num',
     ],
     'rgb': [
+        'te_gpio_num',
         'hsync_gpio_num',
         'vsync_gpio_num',
         'de_gpio_num',
@@ -69,6 +76,7 @@ DEV_DISPLAY_LCD_IO_LIST = {
         'data_gpio_nums',
     ],
     'rgb_3wire_spi': [
+        'te_gpio_num',
         'cs_gpio_num',
         'cs_expander_pin',
         'scl_gpio_num',
@@ -802,6 +810,25 @@ def parse_i80_sub_config(full_config: dict = None, peripherals_dict=None) -> dic
         'panel_config': panel_config_parsed,
     }
 
+
+def _panel_gap(name, config, field):
+    value = config.get(field, 0)
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 65535:
+        raise ValueError(f"LCD '{name}': {field} must be an integer from 0 to 65535")
+    return value
+
+
+def _area_alignment(name, config, field, resolution):
+    value = config.get(field, 1)
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 65535:
+        raise ValueError(f"LCD '{name}': {field} must be an integer from 1 to 65535")
+    # The last window must stay aligned without extending past the panel edge.
+    if value > 1 and (isinstance(resolution, bool) or not isinstance(resolution, int)
+                      or resolution <= 0 or resolution % value):
+        raise ValueError(f"LCD '{name}': {field} ({value}) must divide the resolution ({resolution})")
+    return value
+
+
 def parse(name: str, full_config: dict, peripherals_dict=None) -> dict:
     """Parse LCD Display device configuration from YAML"""
     sub_type = full_config.get('sub_type')
@@ -825,14 +852,16 @@ def parse(name: str, full_config: dict, peripherals_dict=None) -> dict:
         # Extract common parameters from DSI sub config
         lcd_width = sub_cfg.get('dpi_config', {}).get('video_timing', {}).get('h_size', 1024)
         lcd_height = sub_cfg.get('dpi_config', {}).get('video_timing', {}).get('v_size', 600)
-        swap_xy = False  # DSI typically doesn't use swap_xy
-        mirror_x = False  # DSI typically doesn't use mirror_x
-        mirror_y = False  # DSI typically doesn't use mirror_y
         need_reset = full_config.get('config').get('need_reset', True)
         invert_color = full_config.get('config').get('invert_color', False)
         rgb_ele_order = full_config.get('config').get('rgb_ele_order', 'LCD_RGB_ELEMENT_ORDER_RGB')
         data_endian = full_config.get('config').get('data_endian', 'LCD_RGB_DATA_ENDIAN_BIG')
-        bits_per_pixel = full_config.get('config').get('bits_per_pixel', 24)
+        dpi_cfg = sub_cfg.get('dpi_config', {})
+        default_bpp = _rgb_bits_per_pixel_from_color_format(
+            dpi_cfg.get('out_color_format'),
+            _rgb_bits_per_pixel_from_color_format(dpi_cfg.get('in_color_format'), 16),
+        )
+        bits_per_pixel = full_config.get('config').get('bits_per_pixel', default_bpp)
     elif sub_type == 'spi':
         sub_cfg = parse_spi_sub_config(full_config, peripherals_dict)
         # Set the spi member of the union
@@ -840,9 +869,6 @@ def parse(name: str, full_config: dict, peripherals_dict=None) -> dict:
         # Extract common parameters from SPI sub config
         lcd_width = full_config.get('config').get('x_max', 320)
         lcd_height = full_config.get('config').get('y_max', 240)
-        swap_xy = full_config.get('config').get('swap_xy', False)
-        mirror_x = full_config.get('config').get('mirror_x', False)
-        mirror_y = full_config.get('config').get('mirror_y', False)
         need_reset = full_config.get('config').get('need_reset', True)
         invert_color = full_config.get('config').get('invert_color', False)
         rgb_ele_order = sub_cfg.get('panel_config', {}).get('rgb_ele_order', 'LCD_RGB_ELEMENT_ORDER_RGB')
@@ -853,9 +879,6 @@ def parse(name: str, full_config: dict, peripherals_dict=None) -> dict:
         sub_cfg_union = {'parlio': sub_cfg}
         lcd_width = full_config.get('config').get('x_max', 320)
         lcd_height = full_config.get('config').get('y_max', 240)
-        swap_xy = full_config.get('config').get('swap_xy', False)
-        mirror_x = full_config.get('config').get('mirror_x', False)
-        mirror_y = full_config.get('config').get('mirror_y', False)
         need_reset = full_config.get('config').get('need_reset', True)
         invert_color = full_config.get('config').get('invert_color', False)
         rgb_ele_order = sub_cfg.get('panel_config', {}).get('rgb_ele_order', 'LCD_RGB_ELEMENT_ORDER_RGB')
@@ -868,9 +891,6 @@ def parse(name: str, full_config: dict, peripherals_dict=None) -> dict:
         timings = panel_config.get('timings', {})
         lcd_width = timings.get('h_res', 800)
         lcd_height = timings.get('v_res', 480)
-        swap_xy = full_config.get('config').get('swap_xy', False)
-        mirror_x = full_config.get('config').get('mirror_x', False)
-        mirror_y = full_config.get('config').get('mirror_y', False)
         need_reset = full_config.get('config').get('need_reset', True)
         invert_color = full_config.get('config').get('invert_color', False)
         rgb_ele_order = full_config.get('config').get('rgb_ele_order', 'LCD_RGB_ELEMENT_ORDER_RGB')
@@ -887,29 +907,20 @@ def parse(name: str, full_config: dict, peripherals_dict=None) -> dict:
         timings = panel_config.get('timings', {})
         lcd_width = timings.get('h_res', 800)
         lcd_height = timings.get('v_res', 480)
-        swap_xy = full_config.get('config').get('swap_xy', False)
-        mirror_x = full_config.get('config').get('mirror_x', False)
-        mirror_y = full_config.get('config').get('mirror_y', False)
         need_reset = full_config.get('config').get('need_reset', True)
         invert_color = full_config.get('config').get('invert_color', False)
         rgb_ele_order = sub_cfg.get('panel_config', {}).get('rgb_ele_order', 'LCD_RGB_ELEMENT_ORDER_RGB')
         data_endian = sub_cfg.get('panel_config', {}).get('data_endian', 'LCD_RGB_DATA_ENDIAN_BIG')
-        bits_per_pixel = sub_cfg.get('panel_config', {}).get(
+        bits_per_pixel = full_config.get('config').get(
             'bits_per_pixel',
-            full_config.get('config').get(
-                'bits_per_pixel',
-                panel_config.get('bits_per_pixel',
-                                 _rgb_bits_per_pixel_from_color_format(panel_config.get('in_color_format'), 16)),
-            ),
+            panel_config.get('bits_per_pixel',
+                             _rgb_bits_per_pixel_from_color_format(panel_config.get('in_color_format'), 16)),
         )
     elif sub_type == 'i80':
         sub_cfg = parse_i80_sub_config(full_config, peripherals_dict)
         sub_cfg_union = {'i80': sub_cfg}
         lcd_width = full_config.get('config').get('x_max', 240)
         lcd_height = full_config.get('config').get('y_max', 280)
-        swap_xy = full_config.get('config').get('swap_xy', False)
-        mirror_x = full_config.get('config').get('mirror_x', False)
-        mirror_y = full_config.get('config').get('mirror_y', False)
         need_reset = full_config.get('config').get('need_reset', True)
         invert_color = full_config.get('config').get('invert_color', False)
         rgb_ele_order = sub_cfg.get('panel_config', {}).get('rgb_ele_order', 'LCD_RGB_ELEMENT_ORDER_RGB')
@@ -917,6 +928,13 @@ def parse(name: str, full_config: dict, peripherals_dict=None) -> dict:
         bits_per_pixel = sub_cfg.get('panel_config', {}).get('bits_per_pixel', 16)
     else:
         raise ValueError(f'Unsupported sub_type: {sub_type}')
+
+    config = full_config['config']
+    te_gpio_num = config.get('te_gpio_num', -1)
+    if (isinstance(te_gpio_num, bool) or not isinstance(te_gpio_num, int)
+            or not -1 <= te_gpio_num <= 0x7FFFFFFF
+            or not current_soc().valid_gpio(te_gpio_num, direction='input')):
+        raise ValueError(f"LCD '{name}': te_gpio_num must be -1 or a valid input GPIO, got {te_gpio_num!r}")
 
     return {
         'struct_type': 'dev_display_lcd_config_t',
@@ -927,15 +945,32 @@ def parse(name: str, full_config: dict, peripherals_dict=None) -> dict:
             'sub_type': sub_type,
             'lcd_width': lcd_width,
             'lcd_height': lcd_height,
-            'swap_xy': swap_xy,
-            'mirror_x': mirror_x,
-            'mirror_y': mirror_y,
+            'swap_xy': config.get('swap_xy', False),
+            'mirror_x': config.get('mirror_x', False),
+            'mirror_y': config.get('mirror_y', False),
             'need_reset': need_reset,
             'invert_color': invert_color,
             'rgb_ele_order': rgb_ele_order,
             'data_endian': data_endian,
             'bits_per_pixel': bits_per_pixel,
             'frame_format': frame_format,
-            'sub_cfg': sub_cfg_union
+            'sub_cfg': sub_cfg_union,
+            'area_align_x': _area_alignment(name, config, 'area_align_x', lcd_width),
+            'area_align_y': _area_alignment(name, config, 'area_align_y', lcd_height),
+            'te_gpio_num': te_gpio_num,
+            'x_gap': _panel_gap(name, config, 'x_gap'),
+            'y_gap': _panel_gap(name, config, 'y_gap'),
         }
     }
+
+
+def get_defines(name: str, parse_result: dict) -> dict:
+    struct_init = parse_result['struct_init']
+    defines = {}
+    for suffix, field in (('WIDTH', 'lcd_width'), ('HEIGHT', 'lcd_height')):
+        value = struct_init[field]
+        if isinstance(value, bool) or not isinstance(value, int):
+            logger.warning("LCD '%s': omitting %s macro for non-integer dimension %r.", name, suffix, value)
+            continue
+        defines[suffix] = value
+    return defines

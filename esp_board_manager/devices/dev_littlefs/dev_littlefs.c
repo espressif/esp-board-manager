@@ -77,7 +77,7 @@ int dev_littlefs_deinit(void *device_handle)
     int ret = desc->deinit_func(device_handle);
     if (ret != 0) {
         ESP_LOGE(TAG, "LittleFS sub type %s deinit failed: %d", cfg->sub_type, ret);
-        return -1;
+        return ret;
     }
 
     ESP_LOGI(TAG, "LittleFS device deinitialized successfully, sub_type: %s", cfg->sub_type);

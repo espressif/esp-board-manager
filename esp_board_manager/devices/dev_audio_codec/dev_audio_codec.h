@@ -7,10 +7,12 @@
 
 #pragma once
 
+#include <stdbool.h>
+#include <stdint.h>
+#include "driver/i2c_master.h"
+#include "esp_adc/adc_continuous.h"
 #include "esp_codec_dev.h"
 #include "esp_codec_dev_defaults.h"
-#include "esp_adc/adc_continuous.h"
-#include "driver/i2c_master.h"
 
 #define BOARD_CODEC_ADC_PATT_LEN_MAX  16
 
@@ -109,6 +111,16 @@ typedef struct {
 } board_codec_adc_t;
 
 /**
+ * @brief  Physical position of one microphone in the board's coordinate system
+ */
+typedef struct {
+    uint8_t  adc_label_id;  /*!< 1-based position in adc_cfg.label, equal to the codec-dev logical channel ID */
+    float    x;             /*!< X coordinate in meters */
+    float    y;             /*!< Y coordinate in meters */
+    float    z;             /*!< Z coordinate in meters */
+} board_codec_mic_coord_t;
+
+/**
  * @brief  Audio codec configuration structure
  *
  *         This structure contains all the configuration parameters needed to initialize
@@ -140,6 +152,8 @@ typedef struct {
     uint8_t *metadata;       /*!< Metadata buffer */
     int      metadata_size;  /*!< Metadata buffer size */
 
+    const board_codec_mic_coord_t *mic_coord;  /*!< Board microphone positions keyed by adc_label_id; NULL when omitted */
+    uint8_t                        mic_num;    /*!< Number of entries in mic_coord */
 } dev_audio_codec_config_t;
 
 /**
@@ -147,7 +161,8 @@ typedef struct {
  *
  *         This function initializes an audio codec device using the provided configuration structure.
  *         It sets up the necessary hardware interfaces (I2C, I2S, GPIO, etc.) and allocates resources
- *         for the codec. The resulting device handle can be used for further audio operations.
+ *         for the codec. If I2S rollback fails, BMGR retains the incomplete
+ *         instance until restart. Only a successful initialization yields a usable handle.
  *
  * @param[in]   cfg            Pointer to the audio codec configuration structure
  * @param[in]   cfg_size       Size of the configuration structure
@@ -163,15 +178,14 @@ int dev_audio_codec_init(void *cfg, int cfg_size, void **device_handle);
  * @brief  Deinitialize the audio codec device
  *
  *         This function deinitializes the audio codec device and frees the allocated resources.
- *         On failure the handle is kept so deinit can be retried; successful
- *         sub-resource deletes are not repeated.
+ *         After a cleanup error, restart before using the codec through BMGR again.
  *
  * @param[in]  device_handle  Pointer to the device handle to be deinitialized
  *
  * @return
  *       - 0      On success
  *       - -1     If device_handle is NULL, or the codec config cannot be found
- *       - other  First sub-resource delete error; the handle is kept for retry
+ *       - other  First sub-resource delete error
  */
 int dev_audio_codec_deinit(void *device_handle);
 

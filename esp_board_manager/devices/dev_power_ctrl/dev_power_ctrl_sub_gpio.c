@@ -75,23 +75,28 @@ int dev_power_ctrl_sub_gpio_init(void *cfg, int cfg_size, void **device_handle)
 
 int dev_power_ctrl_sub_gpio_deinit(void *device_handle)
 {
+    if (device_handle == NULL) {
+        return -1;
+    }
     dev_power_ctrl_handle_t *handle = (dev_power_ctrl_handle_t *)device_handle;
 
     // Get configuration to find the peripheral name
     dev_power_ctrl_config_t *cfg = NULL;
-    esp_board_device_get_config_by_handle(device_handle, (void **)&cfg);
-    if (cfg && handle->periph_handle) {
+    esp_err_t ret = esp_board_device_get_config_by_handle(device_handle, (void **)&cfg);
+    if (ret == ESP_OK && cfg == NULL) {
+        ret = -1;
+    }
+    if (ret == ESP_OK && handle->periph_handle) {
         // Deinitialize GPIO peripheral using esp_board_periph_unref_handle
-        int ret = esp_board_periph_unref_handle(cfg->sub_cfg.gpio.gpio_name);
+        ret = esp_board_periph_unref_handle(cfg->sub_cfg.gpio.gpio_name);
         if (ret != 0) {
             ESP_LOGE(TAG, "GPIO peripheral deinit failed with error: %d", ret);
-            // Continue with cleanup even if deinit failed
         } else {
             ESP_LOGI(TAG, "GPIO peripheral deinitialized successfully");
         }
     }
     free(handle);
-    return 0;
+    return ret;
 }
 
 ESP_BOARD_SUBTYPE_ENTRY_IMPLEMENT(power_ctrl, gpio, dev_power_ctrl_sub_gpio_init, dev_power_ctrl_sub_gpio_deinit);

@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <inttypes.h>
+#include <stdbool.h>
+#include <stdlib.h>
 #include <string.h>
 #include "esp_err.h"
 #include "esp_log.h"
@@ -21,7 +24,8 @@ void app_main(void)
 {
     ESP_LOGI(TAG, "Playing embedded music");
     esp_err_t ret = ESP_OK;
-    dev_audio_codec_handles_t *dac_handle = NULL;
+    void *handle = NULL;
+    bool playback_completed = false;
     const size_t buffer_size = 5 * 1024;
     uint8_t *playback_buf = NULL;
 
@@ -33,30 +37,33 @@ void app_main(void)
     }
 
     // Get DAC device handle
-    ret = esp_board_manager_get_device_handle(ESP_BOARD_DEVICE_NAME_AUDIO_DAC, (void **)&dac_handle);
-    if (ret != ESP_OK || dac_handle == NULL) {
+    ret = esp_board_manager_get_device_handle(ESP_BOARD_DEVICE_NAME_AUDIO_DAC, &handle);
+    if (ret != ESP_OK || handle == NULL) {
         ESP_LOGE(TAG, "Failed to get DAC device handle");
-        return;
+        goto cleanup;
     }
+    dev_audio_codec_handles_t *dac_handle = handle;
 
     // Calculate embedded file size
     size_t embedded_file_size = test_wav_end - test_wav_start;
     ESP_LOGI(TAG, "Embedded WAV file size: %zu bytes", embedded_file_size);
 
-    // Create a temporary file pointer to read the embedded data
-    // We'll use a memory stream approach
-    uint8_t *current_pos = (uint8_t *)test_wav_start;
-    // Read WAV header from embedded data
-    if (embedded_file_size < 44) {
-        ESP_LOGE(TAG, "Embedded file too small to contain WAV header");
-        return;
+    // The bundled PCM WAV has a 44-byte header followed by audio samples.
+    const uint8_t *current_pos = test_wav_start;
+    if (embedded_file_size <= 44) {
+        ESP_LOGE(TAG, "Embedded WAV file has no audio data");
+        goto cleanup;
     }
 
     // Parse WAV header manually
-    uint32_t sample_rate = *(uint32_t *)(current_pos + 24);
-    uint16_t channels = *(uint16_t *)(current_pos + 22);
-    uint16_t bits_per_sample = *(uint16_t *)(current_pos + 34);
-    ESP_LOGI(TAG, "WAV file info: %" PRIu32 " Hz, %d channels, %d bits", sample_rate, channels, bits_per_sample);
+    uint32_t sample_rate;
+    uint16_t channels;
+    uint16_t bits_per_sample;
+    memcpy(&sample_rate, current_pos + 24, sizeof(sample_rate));
+    memcpy(&channels, current_pos + 22, sizeof(channels));
+    memcpy(&bits_per_sample, current_pos + 34, sizeof(bits_per_sample));
+    ESP_LOGI(TAG, "WAV file info: %" PRIu32 " Hz, %d channel%s, %d bits",
+             sample_rate, channels, channels == 1 ? "" : "s", bits_per_sample);
 
     // Configure DAC
     esp_codec_dev_sample_info_t fs = {
@@ -67,7 +74,7 @@ void app_main(void)
     ret = esp_codec_dev_open(dac_handle->codec_dev, &fs);
     if (ret != ESP_CODEC_DEV_OK) {
         ESP_LOGE(TAG, "Failed to open codec device");
-        return;
+        goto cleanup;
     }
 
     // Set output volume
@@ -93,23 +100,21 @@ void app_main(void)
         ret = esp_codec_dev_write(dac_handle->codec_dev, playback_buf, bytes_to_write);
         if (ret != ESP_CODEC_DEV_OK) {
             ESP_LOGE(TAG, "Failed to write to DAC");
-            break;
+            goto cleanup;
         }
         current_pos += bytes_to_write;
         remaining_data -= bytes_to_write;
     }
 
-    ESP_LOGI(TAG, "Embedded WAV file playback completed");
+    playback_completed = true;
 
 cleanup:
-    if (playback_buf) {
-        free(playback_buf);
-        playback_buf = NULL;
-    }
+    free(playback_buf);
     // Deinitialize audio DAC device
     ret = esp_board_manager_deinit_device_by_name(ESP_BOARD_DEVICE_NAME_AUDIO_DAC);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to deinitialize audio DAC device");
+    } else if (playback_completed) {
+        ESP_LOGI(TAG, "Embedded WAV file playback completed");
     }
-    return;
 }

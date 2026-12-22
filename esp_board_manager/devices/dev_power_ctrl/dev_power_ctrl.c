@@ -36,13 +36,13 @@ int dev_power_ctrl_init(void *cfg, int cfg_size, void **device_handle)
     }
 
     ret = entry_desc->init_func((void *)config, cfg_size, (void **)&handle);
+    *device_handle = handle;
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to initialize sub device: %s", config->sub_type);
-        return -1;
+        return ret;
     }
 
     ESP_LOGI(TAG, "Power control device initialized successfully, sub_type: %s", config->sub_type);
-    *device_handle = handle;
     return 0;
 }
 
@@ -70,7 +70,7 @@ int dev_power_ctrl_deinit(void *device_handle)
     ret = entry_desc->deinit_func(device_handle);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to deinitialize sub device: %s", config->sub_type);
-        return -1;
+        return ret;
     }
 
     ESP_LOGI(TAG, "Power control device deinitialized successfully, sub_type: %s", config->sub_type);

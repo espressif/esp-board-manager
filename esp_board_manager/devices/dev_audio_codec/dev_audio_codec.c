@@ -5,30 +5,147 @@
  * See LICENSE file for details.
  */
 
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "sdkconfig.h"
+#ifdef CONFIG_ESP_BOARD_PERIPH_GPIO_SUPPORT
+#include "freertos/FreeRTOS.h"
+#endif  /* CONFIG_ESP_BOARD_PERIPH_GPIO_SUPPORT */
+#include "driver/gpio.h"
+#include "driver/i2s_common.h"
+#include "driver/i2s_types.h"
 #include "esp_check.h"
 #include "esp_log.h"
 #include "soc/soc_caps.h"
 #if SOC_ADC_SUPPORTED
 #include "esp_adc/adc_continuous.h"
 #endif  /* SOC_ADC_SUPPORTED */
-#include "driver/i2s_types.h"
-#include "driver/i2s_common.h"
-#include "driver/gpio.h"
 #include "dev_audio_codec.h"
-#include "esp_board_periph.h"
-#include "esp_board_manager_defs.h"
 #include "esp_board_device.h"
-#include "periph_i2c_internal.h"
+#include "esp_board_manager_defs.h"
+#include "esp_board_periph.h"
 #if SOC_ADC_SUPPORTED && CONFIG_ESP_BOARD_PERIPH_ADC_SUPPORT
 #include "periph_adc.h"
 #endif  /* SOC_ADC_SUPPORTED && CONFIG_ESP_BOARD_PERIPH_ADC_SUPPORT */
+#ifdef CONFIG_ESP_BOARD_PERIPH_GPIO_SUPPORT
+#include "periph_gpio.h"
+#endif  /* CONFIG_ESP_BOARD_PERIPH_GPIO_SUPPORT */
+#include "periph_i2c_internal.h"
 #ifdef CONFIG_ESP_BOARD_PERIPH_I2S_SUPPORT
 #include "periph_i2s.h"
 #endif  /* CONFIG_ESP_BOARD_PERIPH_I2S_SUPPORT */
 
+typedef struct {
+    dev_audio_codec_handles_t  base;
+    uint8_t                    i2s_refs;  /*!< One reference per enabled I2S direction */
+#ifdef  CONFIG_ESP_BOARD_PERIPH_GPIO_SUPPORT
+    int16_t  managed_pa_gpio;
+    int16_t  managed_reset_gpio;
+#endif  /* CONFIG_ESP_BOARD_PERIPH_GPIO_SUPPORT */
+} dev_audio_codec_ctx_t;
+
+_Static_assert(offsetof(dev_audio_codec_ctx_t, base) == 0, "Audio codec handles must be the first member");
+
 static const char *TAG = "DEV_AUDIO_CODEC";
+
+#ifdef CONFIG_ESP_BOARD_PERIPH_GPIO_SUPPORT
+static portMUX_TYPE s_managed_gpio_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint16_t s_bmgr_managed_gpio_ref[GPIO_NUM_MAX];
+static int (*s_default_gpio_setup)(int16_t gpio, audio_gpio_dir_t dir, audio_gpio_mode_t mode);
+
+static int16_t _dev_audio_codec_track_gpio(const char *periph_name, const void *gpio_handle)
+{
+    if (gpio_handle == NULL) {
+        return -1;
+    }
+    int gpio_num = ((const periph_gpio_handle_t *)gpio_handle)->gpio_num;
+    if (gpio_num < 0 || gpio_num >= GPIO_NUM_MAX) {
+        return -1;
+    }
+    periph_gpio_config_t *gpio_cfg = NULL;
+    if (esp_board_periph_get_config(periph_name, (void **)&gpio_cfg) != ESP_OK || gpio_cfg == NULL) {
+        return -1;
+    }
+    gpio_mode_t mode = gpio_cfg->gpio_config.mode;
+    if (mode != GPIO_MODE_OUTPUT && mode != GPIO_MODE_INPUT_OUTPUT &&
+        mode != GPIO_MODE_OUTPUT_OD && mode != GPIO_MODE_INPUT_OUTPUT_OD) {
+        return -1;
+    }
+
+    int16_t managed_gpio = -1;
+    portENTER_CRITICAL(&s_managed_gpio_mux);
+    if (s_bmgr_managed_gpio_ref[gpio_num] < UINT16_MAX) {
+        s_bmgr_managed_gpio_ref[gpio_num]++;
+        managed_gpio = gpio_num;
+    }
+    portEXIT_CRITICAL(&s_managed_gpio_mux);
+    return managed_gpio;
+}
+
+static void _dev_audio_codec_untrack_gpio(int16_t *managed_gpio)
+{
+    portENTER_CRITICAL(&s_managed_gpio_mux);
+    if (*managed_gpio >= 0) {
+        s_bmgr_managed_gpio_ref[*managed_gpio]--;
+        *managed_gpio = -1;
+    }
+    portEXIT_CRITICAL(&s_managed_gpio_mux);
+}
+
+static int _bmgr_codec_gpio_setup(int16_t gpio, audio_gpio_dir_t dir, audio_gpio_mode_t mode)
+{
+    portENTER_CRITICAL(&s_managed_gpio_mux);
+    bool is_managed = gpio >= 0 && gpio < GPIO_NUM_MAX && dir == AUDIO_GPIO_DIR_OUT && s_bmgr_managed_gpio_ref[gpio] > 0;
+    int (*fallback_setup)(int16_t, audio_gpio_dir_t, audio_gpio_mode_t) = s_default_gpio_setup;
+    portEXIT_CRITICAL(&s_managed_gpio_mux);
+
+    if (!is_managed) {
+        return fallback_setup != NULL ? fallback_setup(gpio, dir, mode) : ESP_CODEC_DEV_DRV_ERR;
+    }
+
+    gpio_pull_mode_t pull;
+    switch (mode & (AUDIO_GPIO_MODE_PULL_UP | AUDIO_GPIO_MODE_PULL_DOWN)) {
+        case AUDIO_GPIO_MODE_PULL_UP | AUDIO_GPIO_MODE_PULL_DOWN:
+            pull = GPIO_PULLUP_PULLDOWN;
+            break;
+        case AUDIO_GPIO_MODE_PULL_UP:
+            pull = GPIO_PULLUP_ONLY;
+            break;
+        case AUDIO_GPIO_MODE_PULL_DOWN:
+            pull = GPIO_PULLDOWN_ONLY;
+            break;
+        default:
+            // Keep the pull mode configured by the GPIO peripheral.
+            return ESP_CODEC_DEV_OK;
+    }
+    return gpio_set_pull_mode((gpio_num_t)gpio, pull) == ESP_OK ? ESP_CODEC_DEV_OK : ESP_CODEC_DEV_DRV_ERR;
+}
+
+static const audio_codec_gpio_if_t *_dev_audio_codec_new_gpio_if(void)
+{
+    const audio_codec_gpio_if_t *default_if = audio_codec_new_gpio();
+    if (default_if == NULL) {
+        return NULL;
+    }
+    audio_codec_gpio_if_t *wrapped = calloc(1, sizeof(audio_codec_gpio_if_t));
+    if (wrapped == NULL) {
+        audio_codec_delete_gpio_if(default_if);
+        return NULL;
+    }
+    *wrapped = *default_if;
+    if (default_if->setup != NULL) {
+        portENTER_CRITICAL(&s_managed_gpio_mux);
+        s_default_gpio_setup = default_if->setup;
+        portEXIT_CRITICAL(&s_managed_gpio_mux);
+    }
+    audio_codec_delete_gpio_if(default_if);
+    wrapped->setup = _bmgr_codec_gpio_setup;
+    return wrapped;
+}
+#endif  /* CONFIG_ESP_BOARD_PERIPH_GPIO_SUPPORT */
 
 #ifdef CONFIG_ESP_BOARD_PERIPH_I2S_SUPPORT
 static bool is_i2s_tx_aux_output_conflicting(const periph_i2s_config_t *i2s_periph_cfg, gpio_num_t aux_io)
@@ -186,6 +303,20 @@ static esp_err_t fill_adc_data_cfg_from_periph(dev_audio_codec_config_t *codec_c
 }
 #endif  /* SOC_ADC_SUPPORTED && CONFIG_ESP_BOARD_PERIPH_ADC_SUPPORT && CONFIG_CODEC_DATA_ADC_SUPPORT */
 
+static esp_err_t _dev_audio_codec_release_i2s(dev_audio_codec_ctx_t *ctx, const dev_audio_codec_config_t *cfg)
+{
+    /* A duplex codec can release one reference before the final channel deletion fails. */
+    while (ctx->i2s_refs > 0) {
+        esp_err_t ret = esp_board_periph_unref_handle(cfg->i2s_cfg.name);
+        if (ret != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to release I2S peripheral %s: %s", cfg->i2s_cfg.name, esp_err_to_name(ret));
+            return ret;
+        }
+        ctx->i2s_refs--;
+    }
+    return ESP_OK;
+}
+
 int dev_audio_codec_init(void *cfg, int cfg_size, void **device_handle)
 {
     if (cfg == NULL || cfg_size != sizeof(dev_audio_codec_config_t) || device_handle == NULL) {
@@ -194,17 +325,20 @@ int dev_audio_codec_init(void *cfg, int cfg_size, void **device_handle)
     }
     dev_audio_codec_config_t *codec_cfg = (dev_audio_codec_config_t *)cfg;
 
-    dev_audio_codec_handles_t *codec_handles = (dev_audio_codec_handles_t *)calloc(1, sizeof(dev_audio_codec_handles_t));
-    if (codec_handles == NULL) {
+    dev_audio_codec_ctx_t *ctx = calloc(1, sizeof(*ctx));
+    if (ctx == NULL) {
         ESP_LOGE(TAG, "Failed to allocate codec handles");
         return -1;
     }
+    dev_audio_codec_handles_t *codec_handles = &ctx->base;
     codec_handles->tx_aux_out_io = -1;
+#ifdef CONFIG_ESP_BOARD_PERIPH_GPIO_SUPPORT
+    ctx->managed_pa_gpio = -1;
+    ctx->managed_reset_gpio = -1;
+#endif  /* CONFIG_ESP_BOARD_PERIPH_GPIO_SUPPORT */
 
     esp_codec_dev_type_t dev_type = ESP_CODEC_DEV_TYPE_NONE;
     audio_codec_i2s_cfg_t i2s_cfg = {0};
-    /* Balance esp_board_periph_ref_handle / unref: track successful refs only (see init_err). */
-    int i2s_periph_ref_count = 0;
     bool adc_periph_refd = false;
     bool i2c_periph_refd = false;
     bool gpio_periph_refd = false;
@@ -223,7 +357,7 @@ int dev_audio_codec_init(void *cfg, int cfg_size, void **device_handle)
                          codec_cfg->i2s_cfg.name ? codec_cfg->i2s_cfg.name : "(null)", esp_err_to_name(ret_i2s));
                 goto init_err;
             }
-            i2s_periph_ref_count++;
+            ctx->i2s_refs++;
             // I2S Clock is generated by TX, when creating codec_dev_data_if, a TX handle needs to be provided
             if (i2s_cfg.rx_handle != NULL) {
                 i2s_chan_info_t channel_info = {0};
@@ -240,7 +374,7 @@ int dev_audio_codec_init(void *cfg, int cfg_size, void **device_handle)
                          codec_cfg->i2s_cfg.name ? codec_cfg->i2s_cfg.name : "(null)", esp_err_to_name(ret_i2s));
                 goto init_err;
             }
-            i2s_periph_ref_count++;
+            ctx->i2s_refs++;
             ESP_LOGI(TAG, "DAC is ENABLED");
             dev_type |= ESP_CODEC_DEV_TYPE_OUT;
         }
@@ -328,6 +462,9 @@ int dev_audio_codec_init(void *cfg, int cfg_size, void **device_handle)
             goto init_err;
         }
         gpio_periph_refd = true;
+#ifdef CONFIG_ESP_BOARD_PERIPH_GPIO_SUPPORT
+        ctx->managed_pa_gpio = _dev_audio_codec_track_gpio(codec_cfg->pa_peripheral.name, gpio_handle);
+#endif  /* CONFIG_ESP_BOARD_PERIPH_GPIO_SUPPORT */
     }
 
     if (codec_cfg->reset_peripheral.name != NULL && codec_cfg->reset_peripheral.name[0] != '\0') {
@@ -339,6 +476,9 @@ int dev_audio_codec_init(void *cfg, int cfg_size, void **device_handle)
             goto init_err;
         }
         reset_periph_refd = true;
+#ifdef CONFIG_ESP_BOARD_PERIPH_GPIO_SUPPORT
+        ctx->managed_reset_gpio = _dev_audio_codec_track_gpio(codec_cfg->reset_peripheral.name, gpio_handle);
+#endif  /* CONFIG_ESP_BOARD_PERIPH_GPIO_SUPPORT */
     }
 
     if (use_codec_if) {
@@ -363,7 +503,11 @@ int dev_audio_codec_init(void *cfg, int cfg_size, void **device_handle)
         }
 
         if (use_dummy_codec || codec_cfg->codec_pa_cfg.pa_pin >= 0 || codec_cfg->codec_reset_cfg.reset_pin >= 0) {
+#ifdef CONFIG_ESP_BOARD_PERIPH_GPIO_SUPPORT
+            codec_handles->gpio_if = _dev_audio_codec_new_gpio_if();
+#else
             codec_handles->gpio_if = audio_codec_new_gpio();
+#endif  /* CONFIG_ESP_BOARD_PERIPH_GPIO_SUPPORT */
             if (codec_handles->gpio_if == NULL) {
                 ESP_LOGE(TAG, "Failed to create gpio interface");
                 goto init_err;
@@ -436,25 +580,41 @@ init_err:
             gpio_reset_pin((gpio_num_t)codec_handles->tx_aux_out_io);
             codec_handles->tx_aux_out_io = -1;
         }
-        if (adc_periph_refd) {
-            esp_board_periph_unref_handle(codec_cfg->adc_data_cfg.periph_name);
+        bool rollback_failed = false;
+        if (adc_periph_refd && esp_board_periph_unref_handle(codec_cfg->adc_data_cfg.periph_name) != ESP_OK) {
+            rollback_failed = true;
         }
-        if (i2c_periph_refd) {
-            esp_board_periph_unref_handle(codec_cfg->i2c_cfg.name);
+        if (i2c_periph_refd && esp_board_periph_unref_handle(codec_cfg->i2c_cfg.name) != ESP_OK) {
+            rollback_failed = true;
         }
         if (gpio_periph_refd) {
-            esp_board_periph_unref_handle(codec_cfg->pa_peripheral.name);
-        }
-        if (reset_periph_refd) {
-            esp_board_periph_unref_handle(codec_cfg->reset_peripheral.name);
-        }
-        if (codec_cfg->data_if_type == DEV_AUDIO_CODEC_DATA_IF_TYPE_I2S &&
-            codec_cfg->i2s_cfg.name != NULL && codec_cfg->i2s_cfg.name[0] != '\0') {
-            for (int ur = 0; ur < i2s_periph_ref_count; ur++) {
-                esp_board_periph_unref_handle(codec_cfg->i2s_cfg.name);
+#ifdef CONFIG_ESP_BOARD_PERIPH_GPIO_SUPPORT
+            _dev_audio_codec_untrack_gpio(&ctx->managed_pa_gpio);
+#endif  /* CONFIG_ESP_BOARD_PERIPH_GPIO_SUPPORT */
+            if (esp_board_periph_unref_handle(codec_cfg->pa_peripheral.name) != ESP_OK) {
+                rollback_failed = true;
             }
         }
-        free(codec_handles);
+        if (reset_periph_refd) {
+#ifdef CONFIG_ESP_BOARD_PERIPH_GPIO_SUPPORT
+            _dev_audio_codec_untrack_gpio(&ctx->managed_reset_gpio);
+#endif  /* CONFIG_ESP_BOARD_PERIPH_GPIO_SUPPORT */
+            if (esp_board_periph_unref_handle(codec_cfg->reset_peripheral.name) != ESP_OK) {
+                rollback_failed = true;
+            }
+        }
+        if (_dev_audio_codec_release_i2s(ctx, codec_cfg) != ESP_OK) {
+            /* A non-NULL handle prevents BMGR from reusing an incomplete instance. */
+            *device_handle = codec_handles;
+            ESP_LOGE(TAG, "I2S rollback failed for %s, restart required", codec_cfg->name);
+            return -1;
+        }
+        if (rollback_failed) {
+            *device_handle = codec_handles;
+            ESP_LOGE(TAG, "Peripheral rollback failed for %s, restart required", codec_cfg->name);
+            return -1;
+        }
+        free(ctx);
     }
     return -1;
 }
@@ -464,7 +624,8 @@ int dev_audio_codec_deinit(void *device_handle)
     if (device_handle == NULL) {
         return -1;
     }
-    dev_audio_codec_handles_t *codec_handles = (dev_audio_codec_handles_t *)device_handle;
+    dev_audio_codec_ctx_t *ctx = device_handle;
+    dev_audio_codec_handles_t *codec_handles = &ctx->base;
     int ret = 0;
 
     if (codec_handles->codec_dev) {
@@ -509,6 +670,10 @@ int dev_audio_codec_deinit(void *device_handle)
         ESP_LOGE(TAG, "Failed to get codec config for device handle");
         return ret != ESP_OK ? ret : -1;
     }
+    ret = _dev_audio_codec_release_i2s(ctx, cfg);
+    if (ret != ESP_OK) {
+        return ret;
+    }
     if (strcmp(cfg->chip, "internal") != 0 &&
         cfg->i2c_cfg.name != NULL && cfg->i2c_cfg.name[0] != '\0') {
         esp_err_t i2c_ret = periph_i2c_clear_effective_addr_internal(cfg->name);
@@ -516,28 +681,32 @@ int dev_audio_codec_deinit(void *device_handle)
             ESP_LOGW(TAG, "Failed to clear effective I2C addr for %s: %s", cfg->name, esp_err_to_name(i2c_ret));
         }
     }
-    if (cfg->data_if_type == DEV_AUDIO_CODEC_DATA_IF_TYPE_I2S &&
-        cfg->i2s_cfg.name != NULL && cfg->i2s_cfg.name[0] != '\0') {
-        int n = (cfg->adc_enabled ? 1 : 0) + (cfg->dac_enabled ? 1 : 0);
-        for (int ur = 0; ur < n; ur++) {
-            esp_board_periph_unref_handle(cfg->i2s_cfg.name);
-        }
-    }
+    esp_err_t err;
     if (cfg->data_if_type == DEV_AUDIO_CODEC_DATA_IF_TYPE_ADC &&
         cfg->adc_data_cfg.periph_name != NULL && cfg->adc_data_cfg.periph_name[0] != '\0') {
-        esp_board_periph_unref_handle(cfg->adc_data_cfg.periph_name);
+        err = esp_board_periph_unref_handle(cfg->adc_data_cfg.periph_name);
+        ret = ret != ESP_OK ? ret : err;
     }
     if (strcmp(cfg->chip, "internal") != 0 &&
         cfg->i2c_cfg.name != NULL && cfg->i2c_cfg.name[0] != '\0') {
-        esp_board_periph_unref_handle(cfg->i2c_cfg.name);
+        err = esp_board_periph_unref_handle(cfg->i2c_cfg.name);
+        ret = ret != ESP_OK ? ret : err;
     }
     if (cfg->pa_peripheral.name != NULL && cfg->pa_peripheral.name[0] != '\0') {
-        esp_board_periph_unref_handle(cfg->pa_peripheral.name);
+#ifdef CONFIG_ESP_BOARD_PERIPH_GPIO_SUPPORT
+        _dev_audio_codec_untrack_gpio(&ctx->managed_pa_gpio);
+#endif  /* CONFIG_ESP_BOARD_PERIPH_GPIO_SUPPORT */
+        err = esp_board_periph_unref_handle(cfg->pa_peripheral.name);
+        ret = ret != ESP_OK ? ret : err;
     }
     if (cfg->reset_peripheral.name != NULL && cfg->reset_peripheral.name[0] != '\0') {
-        esp_board_periph_unref_handle(cfg->reset_peripheral.name);
+#ifdef CONFIG_ESP_BOARD_PERIPH_GPIO_SUPPORT
+        _dev_audio_codec_untrack_gpio(&ctx->managed_reset_gpio);
+#endif  /* CONFIG_ESP_BOARD_PERIPH_GPIO_SUPPORT */
+        err = esp_board_periph_unref_handle(cfg->reset_peripheral.name);
+        ret = ret != ESP_OK ? ret : err;
     }
 
-    free(codec_handles);
-    return 0;
+    free(ctx);
+    return ret;
 }

@@ -77,12 +77,13 @@ peripherals:
       mode: GPIO_MODE_OUTPUT       # GPIO mode
       pull_up: true                # Enable pull-up resistor
 
-  # CHIP BLACKLIGHT POWER CONTROL
+  # Keep this entry for board amendments. LEDC drives GPIO47 by default.
   - name: gpio_backlight_control
     type: gpio
     role: io
+    gen_skip: true
     config:
-      pin: 47                      # GPIO47 - BL_EN (CHIP BLACKLIGHT POWER CONTROL)
+      pin: 47                      # LCD backlight
       mode: GPIO_MODE_OUTPUT
       default_level: 1
 
@@ -95,14 +96,13 @@ peripherals:
       mode: GPIO_MODE_OUTPUT
       default_level: 1
 
-  # Mute
+  # Hardware mute switch status (active low)
   - name: gpio_mute
     type: gpio
     role: io
     config:
-      pin: 1                           # GPIO1 - Mute control
-      mode: GPIO_MODE_OUTPUT
-      default_level: 1
+      pin: 1                           # MUTE_STATUS_L
+      mode: GPIO_MODE_INPUT
 
   # LCD BACKLIGHT CONTROL
   - name: ledc_backlight

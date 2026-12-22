@@ -19,6 +19,10 @@ By default, BMGR scans in the following order. **For duplicate board names, the 
 
    Recursive N levels deep: starting from the given root directory, at most N levels of subdirectories are expanded; directories beyond that are not traversed.
 
+For example, when an active ``override_path`` in ``main/idf_component.yml`` points ``espressif/esp_boards`` to a local package, BMGR skips the entire copy under ``managed_components/espressif__esp_boards``, including its ``board_amend.yaml`` files. Even if the local package contains a single board, BMGR does not use the old package for the remaining boards. Other components and ``-c`` directories can still provide boards with the same name.
+
+For board packages with ``rules`` or ``matches``, BMGR uses the IDF Component Manager to evaluate the conditions. It skips the local path when the conditions are false and keeps both sources if the required configuration is unavailable at selection time. For target-dependent conditions, you can set ``IDF_TARGET`` before selecting a board.
+
 Run ``idf.py bmgr -l`` to list all boards recognized in the current project along with their source labels.
 
 .. note::

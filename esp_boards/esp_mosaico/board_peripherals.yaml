@@ -59,6 +59,7 @@ peripherals:
       slot_mode: I2S_SLOT_MODE_STEREO
       slot_mask: I2S_STD_SLOT_BOTH
       ws_width: 16
+      clk_src: I2S_CLK_SRC_APLL
       pins:
         mclk: 54
         bclk: 37

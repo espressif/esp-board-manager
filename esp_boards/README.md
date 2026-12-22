@@ -20,7 +20,8 @@ For more information about ESP Board Manager, see the [`esp_board_manager` compo
 
 ## Known Compatibility Issue
 
-- Versions `0.7.3` and later require `espressif/esp_board_manager` `0.7.6` or later for GPIO control initialization with `init_level`.
+- Versions `1.0.0-beta1` and later require `espressif/esp_board_manager` `1.0.0-beta1` or later for display partial-refresh alignment (`area_align_x`, `area_align_y`) and TE GPIO configuration (`te_gpio_num`).
+- Version `0.7.3` requires `espressif/esp_board_manager` `0.7.6` or later for GPIO control initialization with `init_level`.
 - Versions `0.6.0` through `0.7.2` require `espressif/esp_board_manager` `0.7.1` or later.
 
 ## Supported Boards

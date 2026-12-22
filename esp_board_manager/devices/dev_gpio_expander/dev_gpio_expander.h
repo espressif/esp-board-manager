@@ -10,12 +10,24 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "esp_io_expander.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif  /* __cplusplus */
 
-#define DEV_IO_EXPANDER_MAX_ADDR_COUNT  2
+#define DEV_IO_EXPANDER_MAX_ADDR_COUNT      2
+#define DEV_GPIO_EXPANDER_HAS_TYPED_HANDLE  1  /*!< Board packages can use the named handle field. */
+
+/**
+ * @brief  GPIO expander device handles borrowed from BMGR.
+ *
+ *         Keep the native handle first for board packages that read the
+ *         returned pointer as an esp_io_expander_handle_t pointer.
+ */
+typedef struct {
+    esp_io_expander_handle_t  expander_handle;  /*!< Borrowed driver handle. Do not delete it. */
+} dev_gpio_expander_handles_t;
 
 /**
  * @brief  IO Expander device configuration structure
@@ -48,7 +60,7 @@ typedef struct {
  *
  * @param[in]   cfg            Pointer to the IO expander configuration structure
  * @param[in]   cfg_size       Size of the configuration structure
- * @param[out]  device_handle  Pointer to a variable to receive the esp_io_expander_handle_t handle
+ * @param[out]  device_handle  Receives a pointer to dev_gpio_expander_handles_t on success.
  *
  * @return
  *       - 0               On success
@@ -59,10 +71,10 @@ int dev_gpio_expander_init(void *cfg, int cfg_size, void **device_handle);
 /**
  * @brief  Deinitialize the IO expander device
  *
- *         This function deinitializes the IO expander device and frees the allocated resources.
- *         It should be called when the device is no longer needed to prevent memory leaks.
+ *         The driver may already be gone even when cleanup fails. Discard both
+ *         handles and restart before using the expander through BMGR again.
  *
- * @param[in]  device_handle  Pointer to the device handle to be deinitialized
+ * @param[in]  device_handle  Pointer to dev_gpio_expander_handles_t returned by init.
  *
  * @return
  *       - 0               On success

@@ -110,19 +110,19 @@ def _ledger_entries(ledger):
     return entries
 
 
-def _known_catalog(boards):
+def _known_catalog(boards, all_sources=False):
     packs = boards.get('packs', [])
     scopes = {(pack.get('repository', '').casefold(), _observed_path(pack.get('path')))
               for pack in packs if pack.get('listed', False)}
     known_count = sum(pack.get('count', 0) for pack in packs if pack.get('listed', False))
     catalog = {}
     for pack in packs:
-        if not pack.get('listed', False):
+        if not all_sources and not pack.get('listed', False):
             continue
         for definition in pack.get('definitions', []):
             for origin in definition.get('origins', []):
                 repository, path = _source(origin)
-                if (repository, _observed_path(str(PurePosixPath(path).parent))) not in scopes:
+                if not all_sources and (repository, _observed_path(str(PurePosixPath(path).parent))) not in scopes:
                     continue
                 target = {'board': definition['board'], 'chip': definition['chip'],
                           'url': origin.get('url', ''), 'repository': origin['repository'], 'path': path}
@@ -197,14 +197,14 @@ def _project_includes(candidates, matches, known):
                 candidate['target'] = deepcopy(target)
 
 
-def apply_board_decisions(boards, review, ledger):
-    """Apply exact selectors to current candidates; unmatched decisions add no boards.
+def apply_board_decisions(boards, review, ledger, *, all_sources=False):
+    """Match exact manual selectors without mutating the observed definitions.
 
-    UI IDs do not authorize a source. All observed candidates and evidence remain
-    in the returned review; this projection never changes collection or merging.
+    The full catalog needs the per-source constraints before computing totals.
+    Callers supplying only outside candidates retain the original review summary.
     """
     entries = _ledger_entries(ledger)
-    known_count, known = _known_catalog(boards)
+    known_count, known = _known_catalog(boards, all_sources)
     lineages = _lineages_by_source(boards)
     candidates = deepcopy(review.get('candidates', []))
     active = set()
@@ -214,11 +214,19 @@ def apply_board_decisions(boards, review, ledger):
         candidate.pop('review_identity', None)
         selectors = _candidate_selectors(candidate, lineages)
         matched = [entry for entry in entries if entry['selectors'] & selectors]
+        candidate['reviewed'] = bool(matched)
         candidate['decision'] = 'pending'
         candidate['decision_reason'] = 'No reviewed decision matches this candidate'
         if not matched:
             continue
         active.update(entry['id'] for entry in matched)
+        if all_sources:
+            # Discovery may have already folded a reviewed copy into its target.
+            origins = {_source(o) for o in candidate['origins']}
+            matched = [entry for entry in matched if entry['target'] not in origins]
+            if not matched:
+                candidate.update(decision='include', decision_reason='Reviewed copy already grouped with its target')
+                continue
         actions = {(entry['decision'], entry['target']) for entry in matched}
         if len(actions) != 1:
             raise CollectionError('Conflicting board decisions for candidate: ' + candidate.get('id', ''))
@@ -229,18 +237,29 @@ def apply_board_decisions(boards, review, ledger):
             if len({entry['id'] for entry in matched}) != 1:
                 raise CollectionError('Different included board identities match candidate: ' + candidate.get('id', ''))
             candidate['review_identity'] = matched[0]['id']
+            if all_sources:
+                # The unified catalog resolves overlaps against existing identities
+                # and current rows together, including newly listed vendor packs.
+                candidate['decision'] = 'include'
+                candidate['distinct_from'] = sorted([list(source) for source in matched[0]['distinct_from']])
+                continue
             include_matches[index] = matched
             continue
         targets = [entry for entry in known.get(target, ()) if _chip(entry['chip']) == _chip(candidate.get('chip'))]
         if len(targets) != 1:
+            if all_sources and target and target not in known:
+                candidate['missing_target'] = list(target)
             candidate['decision_reason'] = reason + '; Alias target is missing, ambiguous, or has a different chip'
             continue
         candidate['decision'] = 'alias'
         candidate['decision_reason'] = reason
         candidate['target'] = deepcopy(targets[0])
+    inactive = sorted({entry['id'] for entry in entries} - active)
+    if all_sources:
+        return {'candidates': candidates, 'inactive_decision_ids': inactive}
     _project_includes(candidates, include_matches, known)
     included = sum(candidate['decision'] == 'include' for candidate in candidates)
     aliased = sum(candidate['decision'] == 'alias' for candidate in candidates)
     return {'known_count': known_count, 'included_count': included, 'aliased_count': aliased,
             'pending_count': len(candidates) - included - aliased, 'approved_count': known_count + included,
-            'candidates': candidates, 'inactive_decision_ids': sorted({entry['id'] for entry in entries} - active)}
+            'candidates': candidates, 'inactive_decision_ids': inactive}

@@ -6,13 +6,15 @@
  */
 
 #include <string.h>
-#include "esp_log.h"
-#include "esp_board_entry.h"
-#include "esp_board_device.h"
-#include "dev_display_lcd.h"
+#include "esp_lcd_panel_interface.h"
 #include "esp_lcd_panel_ops.h"
+#include "esp_log.h"
+#include "dev_display_lcd.h"
+#include "esp_board_device.h"
+#include "esp_board_entry.h"
 
 static const char *TAG = "DEV_DISPLAY_LCD";
+static uint8_t s_lcd_rollback_failed_handle;
 
 typedef int (*lcd_deinit_with_config_func_t)(void *device_handle, const dev_display_lcd_config_t *cfg);
 
@@ -118,51 +120,104 @@ int dev_display_lcd_init(void *cfg, int cfg_size, void **device_handle)
     ret = entry_desc->init_func((void *)config, cfg_size, (void **)&handle);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to initialize sub device: %s", config->sub_type);
+        if (handle != NULL) {
+            *device_handle = handle;
+        }
         return -1;
     }
+    if (handle == NULL || handle->panel_handle == NULL) {
+        ESP_LOGE(TAG, "LCD sub_type '%s' did not return a panel handle", config->sub_type);
+        goto fail;
+    }
+    esp_lcd_panel_handle_t panel = handle->panel_handle;
 
-    // Reset LCD panel if needed
     if (config->need_reset) {
-        ret = esp_lcd_panel_reset(handle->panel_handle);
-        if (ret != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to reset LCD panel: %s", esp_err_to_name(ret));
-            dev_display_lcd_deinit_with_config(handle, config);
-            return -1;
+        if (panel->reset != NULL) {
+            ret = esp_lcd_panel_reset(panel);
+            if (ret != ESP_OK) {
+                ESP_LOGE(TAG, "Failed to reset LCD panel: %s", esp_err_to_name(ret));
+                goto fail;
+            }
+        } else {
+            ESP_LOGW(TAG, "LCD panel does not support reset");
         }
     }
 
-    // Initialize LCD panel
-    ret = esp_lcd_panel_init(handle->panel_handle);
+    if (panel->init == NULL) {
+        ESP_LOGE(TAG, "LCD panel has no init callback");
+        goto fail;
+    }
+    ret = esp_lcd_panel_init(panel);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to initialize LCD panel: %s", esp_err_to_name(ret));
-        dev_display_lcd_deinit_with_config(handle, config);
-        return -1;
+        goto fail;
     }
 
-    ret = esp_lcd_panel_mirror(handle->panel_handle, config->mirror_x, config->mirror_y);
-    if (ret != ESP_OK) {
-        ESP_LOGW(TAG, "Failed to mirror LCD panel: %s", esp_err_to_name(ret));
-    }
-
-    ret = esp_lcd_panel_swap_xy(handle->panel_handle, config->swap_xy);
-    if (ret != ESP_OK) {
-        ESP_LOGW(TAG, "Failed to swap LCD panel XY: %s", esp_err_to_name(ret));
-    }
-
-    // Invert color if needed
-    if (config->invert_color) {
-        ret = esp_lcd_panel_invert_color(handle->panel_handle, true);
+    if (panel->mirror != NULL) {
+        ret = esp_lcd_panel_mirror(panel, config->mirror_x, config->mirror_y);
         if (ret != ESP_OK) {
-            ESP_LOGW(TAG, "Failed to invert color on LCD panel: %s", esp_err_to_name(ret));
+            ESP_LOGW(TAG, "Failed to mirror LCD panel: %s", esp_err_to_name(ret));
+        }
+    } else if (config->mirror_x || config->mirror_y) {
+        ESP_LOGW(TAG, "LCD panel does not support mirroring");
+    } else {
+        ESP_LOGD(TAG, "LCD panel has no mirror callback; skipping");
+    }
+
+    if (panel->swap_xy != NULL) {
+        ret = esp_lcd_panel_swap_xy(panel, config->swap_xy);
+        if (ret != ESP_OK) {
+            ESP_LOGW(TAG, "Failed to swap LCD panel XY: %s", esp_err_to_name(ret));
+        }
+    } else if (config->swap_xy) {
+        ESP_LOGW(TAG, "LCD panel does not support swapping X and Y");
+    } else {
+        ESP_LOGD(TAG, "LCD panel has no swap_xy callback; skipping");
+    }
+
+    /* Leave any offset set by the board's panel factory intact when both gaps are zero. */
+    if (config->x_gap || config->y_gap) {
+        if (panel->set_gap != NULL) {
+            ret = esp_lcd_panel_set_gap(panel, config->x_gap, config->y_gap);
+            if (ret != ESP_OK) {
+                ESP_LOGW(TAG, "Failed to set LCD panel gap: %s", esp_err_to_name(ret));
+            }
+        } else {
+            ESP_LOGW(TAG, "LCD panel does not support setting gap");
         }
     }
 
-    // Turn on display
-    esp_lcd_panel_disp_on_off(handle->panel_handle, true);
+    if (config->invert_color) {
+        if (panel->invert_color != NULL) {
+            ret = esp_lcd_panel_invert_color(panel, true);
+            if (ret != ESP_OK) {
+                ESP_LOGW(TAG, "Failed to invert color on LCD panel: %s", esp_err_to_name(ret));
+            }
+        } else {
+            ESP_LOGW(TAG, "LCD panel does not support color inversion");
+        }
+    }
+
+    if (panel->disp_on_off != NULL) {
+        ret = esp_lcd_panel_disp_on_off(panel, true);
+        if (ret != ESP_OK) {
+            ESP_LOGW(TAG, "Failed to turn on LCD panel: %s", esp_err_to_name(ret));
+        }
+    } else {
+        ESP_LOGD(TAG, "LCD panel has no disp_on_off callback; skipping");
+    }
     ESP_LOGI(TAG, "Successfully initialized LCD display: %s (sub_type: %s), panel: %p, io: %p",
-             config->name, config->sub_type, handle->panel_handle, handle->io_handle);
+             config->name, config->sub_type, panel, handle->io_handle);
     *device_handle = handle;
     return 0;
+
+fail:
+    if (handle != NULL) {
+        if (dev_display_lcd_deinit_with_config(handle, config) != 0) {
+            *device_handle = &s_lcd_rollback_failed_handle;
+        }
+    }
+    return -1;
 }
 
 int dev_display_lcd_deinit(void *device_handle)

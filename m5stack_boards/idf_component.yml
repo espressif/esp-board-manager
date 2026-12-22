@@ -1,4 +1,4 @@
-version: 0.6.2
+version: 1.0.0-beta1
 description: M5Stack board definitions for ESP Board Manager
 url: https://github.com/espressif/esp-board-manager
 documentation: https://github.com/espressif/esp-board-manager/blob/main/m5stack_boards/README.md
@@ -9,3 +9,7 @@ tags:
   - esp_board_manager
   - m5stack
   - m5stack_boards
+
+dependencies:
+  espressif/esp_board_manager:
+    version: ">=0.7.6"

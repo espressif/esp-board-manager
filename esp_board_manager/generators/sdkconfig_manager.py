@@ -7,10 +7,13 @@
 SDKConfig management for ESP Board Manager
 """
 
+import json
 import os
 import re
+import shlex
+import subprocess
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, NamedTuple, Optional, Sequence, Set, Tuple, Union
 
 from .utils.logger import LoggerMixin
 from .utils.file_utils import normalize_project_dir, resolve_project_root_dir, safe_write_file
@@ -21,12 +24,119 @@ import yaml
 SDKCONFIG_DEFAULTS_BOARD_FILE = 'sdkconfig.defaults.board'
 
 
+def _cmake_cache_value(build_dir: Path, key: str) -> str:
+    cache_file = build_dir / 'CMakeCache.txt'
+    prefix = f'{key}:'
+    try:
+        if not cache_file.is_file():
+            return ''
+        with cache_file.open(encoding='utf-8', errors='replace') as cache:
+            for line in cache:
+                if line.startswith(prefix):
+                    return line.rstrip('\r\n').partition('=')[2]
+    except OSError:
+        return ''
+    return ''
+
+
+def cached_sdkconfig_defaults(build_dir: Path) -> str:
+    return _cmake_cache_value(build_dir, 'SDKCONFIG_DEFAULTS')
+
+
+def cached_idf_target(build_dir: Path) -> Optional[str]:
+    return SDKConfigManager.normalize_idf_target_string(_cmake_cache_value(build_dir, 'IDF_TARGET'))
+
+
+def build_target_mismatch_message(
+    project_dir: Path, build_dir: Path, cached_target: str, board: Optional[str], board_target: str,
+) -> str:
+    command = 'idf.py'
+    if build_dir != project_dir / 'build':
+        path = subprocess.list2cmdline([str(build_dir)]) if os.name == 'nt' else shlex.quote(str(build_dir))
+        command += f' -B {path}'
+    selected = f'selected board "{board}"' if board else 'selected board'
+    return (
+        f'Build directory "{build_dir}" targets {cached_target}, but the {selected} targets {board_target}. '
+        f'Run `{command} fullclean` or `{command} set-target {board_target}` before building.'
+    )
+
+
+def defaults_cache_state(build_dir: Path, cached: str) -> Dict:
+    """Recover the original -D inputs only if CMake still has our merged list."""
+    if cached:
+        try:
+            state = json.loads((build_dir / 'config' / 'bmgr_defaults.json').read_text(encoding='utf-8'))
+            if (isinstance(state, dict) and state.get('merged') == cached
+                    and isinstance(state.get('explicit'), str) and isinstance(state.get('automatic_board'), str)):
+                return state
+        except (OSError, ValueError):
+            pass
+    return {}
+
+
+class SDKConfigDefaults(NamedTuple):
+    paths: List[str]
+    explicit: Optional[str]  # None means CMake should use the environment, not a -D entry.
+    automatic_board: str
+
+
+def resolve_sdkconfig_defaults(
+    project_dir: Path, generated: Path, board_defaults: Optional[str], *,
+    explicit: Optional[str], cached: str, state: Dict,
+) -> SDKConfigDefaults:
+    """Order default files identically for CMake, build checks and same-board regeneration."""
+    def paths(value: str) -> List[str]:
+        resolved = (project_dir / Path(entry.strip()).expanduser() for entry in value.split(';') if entry.strip())
+        return list(dict.fromkeys(str(path.resolve()) for path in resolved))
+
+    project_defaults = project_dir / 'sdkconfig.defaults'
+    lower = [str(project_defaults)] if project_defaults.is_file() else []
+    lower.append(str(generated))
+    lower.extend(paths(os.environ.get('SDKCONFIG_DEFAULTS', '')))
+    lower = list(dict.fromkeys(lower))
+
+    use_cached = explicit is None and bool(cached)
+    if use_cached:
+        explicit = state.get('explicit', cached)
+    overrides = paths(explicit or '')
+    if use_cached and not state and str(generated.resolve()) in overrides:
+        # Older extensions cached the entire list without its original -D inputs.
+        overrides = [path for path in overrides if path not in lower]
+        explicit = ';'.join(overrides)
+
+    automatic_board = ''
+    if board_defaults and str(Path(board_defaults).resolve()) not in overrides:
+        automatic_board = board_defaults
+        overrides.insert(0, board_defaults)
+    overridden = {Path(path).resolve() for path in overrides}
+    lower = [path for path in lower if Path(path).resolve() not in overridden]
+    return SDKConfigDefaults(lower + overrides, explicit, automatic_board)
+
+
+def expand_sdkconfig_defaults(paths: Sequence[str], idf_target: Optional[str]) -> List[str]:
+    """Mirror the per-file target suffix expansion performed by ESP-IDF CMake."""
+    target = SDKConfigManager.normalize_idf_target_string(idf_target)
+    expanded = []
+    for base in paths:
+        expanded.append(base)
+        if target:
+            specific = f'{base}.{target}'
+            if Path(specific).is_file():
+                expanded.append(specific)
+    return expanded
+
+
 class SDKConfigManager(LoggerMixin):
     """Manages SDKConfig file operations, auto-enabling features, and board-specific configurations"""
 
     _SDKCONFIG_SET_RE = re.compile(r'^(CONFIG_[A-Za-z0-9_]+)\s*=')
+    _SDKCONFIG_BOOL_SET_RE = re.compile(r'^(CONFIG_[A-Za-z0-9_]+)\s*=\s*([yn])$')
     _SDKCONFIG_UNSET_RE = re.compile(r'^#\s+(CONFIG_[A-Za-z0-9_]+)\s+is\s+not\s+set\s*$')
     _SDKCONFIG_BARE_RE = re.compile(r'^(CONFIG_[A-Za-z0-9_]+)\s*$')
+    _BMGR_BOARD_NAME_RE = re.compile(r'CONFIG_ESP_BOARD_NAME\s*=\s*(.*)')
+    _BMGR_FLAG_RE = re.compile(r'ESP_BOARD_[A-Z0-9_]+')
+    _BMGR_CAPABILITY_RE = re.compile(r'ESP_BOARD_(PERIPH|DEV)_([A-Z0-9_]+)_SUPPORT')
+    _BMGR_SUBTYPE_RE = re.compile(r'([A-Z0-9_]+)_SUB_([A-Z0-9_]+)')
 
     def __init__(self, root_dir: Path, project_dir: Optional[str] = None):
         super().__init__()
@@ -753,60 +863,122 @@ class SDKConfigManager(LoggerMixin):
         normalized = normalize_project_dir(project_path)
         return normalized if normalized else project_path
 
-    def _parse_bmgr_symbols_from_kconfig(self, project_path: Optional[str] = None) -> Set[str]:
-        """Parse board manager symbols from generated gen_codes/Kconfig.in
-        and the project-side Kconfig.projbuild for the selected board.
+    @staticmethod
+    def resolve_project_board_defaults_path(
+        project_dir: Union[str, Path], board_name: Optional[str],
+    ) -> Optional[Path]:
+        """Find the optional defaults file for a board in the project root."""
+        if not isinstance(board_name, str) or not board_name or '/' in board_name or '\\' in board_name:
+            return None
+        path = Path(project_dir) / f'board_manager.defaults.{board_name}'
+        return path if path.is_file() else None
 
-        Args:
-            project_path: Project directory for locating Kconfig.projbuild.
-                          Falls back to _get_project_path(None) if not provided.
+    @classmethod
+    def _parse_sdkconfig_bool_line(cls, line: str) -> Optional[Tuple[str, bool]]:
+        line = line.strip()
+        match = cls._SDKCONFIG_BOOL_SET_RE.fullmatch(line)
+        if match:
+            return match[1].removeprefix('CONFIG_'), match[2] == 'y'
+        match = cls._SDKCONFIG_UNSET_RE.fullmatch(line)
+        if match:
+            return match[1].removeprefix('CONFIG_'), False
+        return None
 
-        Returns:
-            Set of symbol names without CONFIG_ prefix, e.g. ESP_BOARD_PERIPH_I2C_SUPPORT
+    @classmethod
+    def parse_bmgr_defaults_symbols(
+        cls, defaults_paths: Union[str, Path, Sequence[Union[str, Path]]],
+    ) -> Tuple[Optional[str], Set[str], Set[str], Dict[str, Set[str]]]:
+        """Return the selected board and enabled capabilities from defaults.
+
+        Skip missing files and apply later assignments last.
         """
+        if isinstance(defaults_paths, (str, Path)):
+            defaults_paths = (defaults_paths,)
+
+        board_name_value = None
+        states: Dict[str, bool] = {}
+        for defaults_path in defaults_paths:
+            try:
+                with Path(defaults_path).open(encoding='utf-8') as defaults:
+                    for raw in defaults:
+                        line = raw.strip()
+                        match = cls._BMGR_BOARD_NAME_RE.fullmatch(line)
+                        if match:
+                            board_name_value = match[1]
+                            continue
+                        state = cls._parse_sdkconfig_bool_line(line)
+                        if state and cls._BMGR_FLAG_RE.fullmatch(state[0]):
+                            symbol, enabled = state
+                            # Preserve the order of the last assignment to each legacy board flag.
+                            states.pop(symbol, None)
+                            states[symbol] = enabled
+            except FileNotFoundError:
+                continue
+
+        selected_board = None
+        device_types: Set[str] = set()
+        peripheral_types: Set[str] = set()
+        device_subtypes: Dict[str, Set[str]] = {}
+        for symbol, enabled in states.items():
+            if not enabled:
+                continue
+            capability = cls._BMGR_CAPABILITY_RE.fullmatch(symbol)
+            if not capability:
+                if (board_name_value is None
+                        and not symbol.endswith('_SUPPORT')
+                        and not symbol.startswith('ESP_BOARD_MANAGER_')):
+                    selected_board = symbol.removeprefix('ESP_BOARD_').lower()
+                continue
+
+            kind, type_name = capability.groups()
+            if kind == 'PERIPH':
+                peripheral_types.add(type_name.lower())
+                continue
+
+            subtype = cls._BMGR_SUBTYPE_RE.fullmatch(type_name)
+            if not subtype:
+                device_types.add(type_name.lower())
+                continue
+
+            parent, child = subtype.groups()
+            if states.get(f'ESP_BOARD_DEV_{parent}_SUPPORT') is not False:
+                device_type = parent.lower()
+                device_types.add(device_type)
+                device_subtypes.setdefault(device_type, set()).add(child.lower())
+
+        if board_name_value is not None:
+            match = re.fullmatch(r'''(["'])(.*?)\1''', board_name_value)
+            selected_board = match[2] if match else None
+        return selected_board, device_types, peripheral_types, device_subtypes
+
+    def _parse_bmgr_symbols_from_kconfig(self) -> Set[str]:
+        """Read the capability whitelist from gen_codes/Kconfig.in."""
         symbols: Set[str] = set()
 
-        # 1. Parse internal board symbols from Kconfig.in
         kconfig_in_path = self.gen_codes_dir / 'Kconfig.in'
         if kconfig_in_path.exists():
             try:
                 with open(kconfig_in_path, 'r', encoding='utf-8') as f:
                     for line in f:
-                        m = re.match(r'^\s*config\s+(ESP_BOARD_[A-Z0-9_]+)\s*$', line)
-                        if m and m.group(1) != 'ESP_BOARD_MANAGER_WRITABLE_TABLES':
-                            symbols.add(m.group(1))
+                        match = re.fullmatch(r'\s*config\s+(\S+)\s*', line)
+                        if match and self._BMGR_CAPABILITY_RE.fullmatch(match[1]):
+                            symbols.add(match[1])
             except Exception as e:
                 self.logger.warning(f'⚠️  Failed to parse Kconfig.in for symbols: {e}')
         else:
             self.logger.warning(f'   Kconfig.in not found at {kconfig_in_path}, skip checking internal symbols')
 
-        # 2. Parse selected-board symbols from Kconfig.projbuild
-        resolved_project_path = project_path or self._get_project_path(None)
-        projbuild_path = Path(resolved_project_path) / 'components' / 'gen_bmgr_codes' / 'Kconfig.projbuild'
-        if projbuild_path.exists():
-            try:
-                with open(projbuild_path, 'r', encoding='utf-8') as f:
-                    for line in f:
-                        m = re.match(r'^\s*config\s+(ESP_BOARD_[A-Z0-9_]+)\s*$', line)
-                        if m and m.group(1) != 'ESP_BOARD_MANAGER_WRITABLE_TABLES':
-                            symbols.add(m.group(1))
-            except Exception as e:
-                self.logger.warning(f'⚠️  Failed to parse Kconfig.projbuild for symbols: {e}')
-
         return symbols
 
-    def _build_expected_enabled_symbols(
-        self,
+    @staticmethod
+    def build_bmgr_capability_symbols(
         *,
-        board_select_symbol: Optional[str],
         device_types: Set[str],
         peripheral_types: Set[str],
         device_subtypes: Optional[Dict[str, Set[str]]] = None,
     ) -> Set[str]:
-        """Build expected enabled board manager symbols (without CONFIG_ prefix)."""
+        """Build capability symbols without the CONFIG_ prefix."""
         expected: Set[str] = set()
-        if board_select_symbol:
-            expected.add(board_select_symbol)
 
         for periph_type in peripheral_types:
             expected.add(f'ESP_BOARD_PERIPH_{periph_type.upper()}_SUPPORT')
@@ -834,7 +1006,12 @@ class SDKConfigManager(LoggerMixin):
                           Falls back to _get_project_path(None) if not provided.
         """
         board_upper = selected_board.upper().replace('-', '_')
-        candidates = [f'BOARD_{board_upper}', f'ESP_BOARD_{board_upper}']
+        candidates = [f'BOARD_{board_upper}']
+        esp_symbol = f'ESP_BOARD_{board_upper}'
+        if (esp_symbol != 'ESP_BOARD_NAME'
+                and not esp_symbol.startswith('ESP_BOARD_MANAGER_')
+                and not self._BMGR_CAPABILITY_RE.fullmatch(esp_symbol)):
+            candidates.append(esp_symbol)
 
         # Check internal board configs (Kconfig.in)
         kconfig_in_path = self.gen_codes_dir / 'Kconfig.in'
@@ -863,24 +1040,14 @@ class SDKConfigManager(LoggerMixin):
 
         return None
 
-    def _parse_sdkconfig_bmgr_state(self, sdkconfig_content: str) -> Dict[str, bool]:
-        """Parse board manager bool symbols from sdkconfig text.
-
-        Returns:
-            Dict of symbol name (without CONFIG_) to bool enabled state.
-        """
+    def _parse_sdkconfig_bmgr_state(self, sdkconfig_content: str, managed_symbols: Set[str]) -> Dict[str, bool]:
+        """Return the last boolean value for each managed symbol in sdkconfig."""
         states: Dict[str, bool] = {}
-        line_set = re.compile(r'^CONFIG_(ESP_BOARD_[A-Z0-9_]+)=y\s*$')
-        line_unset = re.compile(r'^#\s+CONFIG_(ESP_BOARD_[A-Z0-9_]+)\s+is\s+not\s+set\s*$')
-
         for line in sdkconfig_content.splitlines():
-            m = line_set.match(line)
-            if m:
-                states[m.group(1)] = True
-                continue
-            m = line_unset.match(line)
-            if m:
-                states[m.group(1)] = False
+            state = self._parse_sdkconfig_bool_line(line)
+            if state and state[0] in managed_symbols:
+                symbol, enabled = state
+                states[symbol] = enabled
         return states
 
     @staticmethod
@@ -985,10 +1152,9 @@ class SDKConfigManager(LoggerMixin):
         auto_fix: bool = True,
         project_path: Optional[str] = None,
     ) -> Dict[str, object]:
-        """Ensure sdkconfig board-manager symbols match current generated board selection.
+        """Ensure sdkconfig matches the selected board and its expected capabilities.
 
-        This method only checks and updates board-manager related symbols (ESP_BOARD_*),
-        without touching unrelated sdkconfig options.
+        Checks the board selection symbol and capability declarations from Kconfig.in.
 
         Args:
             project_path: Project directory for locating external board Kconfig.projbuild.
@@ -1013,23 +1179,23 @@ class SDKConfigManager(LoggerMixin):
             result['ok'] = False
             return result
 
-        managed_symbols = self._parse_bmgr_symbols_from_kconfig(project_path=project_path)
-        if not managed_symbols:
-            return result
-
+        managed_symbols = self._parse_bmgr_symbols_from_kconfig()
         # Board selection macro style differs between versions (BOARD_* / ESP_BOARD_*).
         board_select_symbol = self._detect_board_select_symbol(selected_board, project_path=project_path)
         if board_select_symbol:
             managed_symbols.add(board_select_symbol)
+        if not managed_symbols:
+            return result
 
-        expected_enabled = self._build_expected_enabled_symbols(
-            board_select_symbol=board_select_symbol,
+        expected_enabled = self.build_bmgr_capability_symbols(
             device_types=device_types,
             peripheral_types=peripheral_types,
             device_subtypes=device_subtypes,
         )
+        if board_select_symbol:
+            expected_enabled.add(board_select_symbol)
         expected_states = {sym: (sym in expected_enabled) for sym in managed_symbols}
-        actual_states = self._parse_sdkconfig_bmgr_state(sdkconfig_content)
+        actual_states = self._parse_sdkconfig_bmgr_state(sdkconfig_content, managed_symbols)
 
         issues: List[str] = []
         updates: Dict[str, bool] = {}
@@ -1065,18 +1231,14 @@ class SDKConfigManager(LoggerMixin):
             return result
 
         lines = sdkconfig_content.splitlines()
-        line_set = re.compile(r'^CONFIG_(ESP_BOARD_[A-Z0-9_]+)=y\s*$')
-        line_unset = re.compile(r'^#\s+CONFIG_(ESP_BOARD_[A-Z0-9_]+)\s+is\s+not\s+set\s*$')
         fixed_items: List[str] = []
         touched: Set[str] = set()
 
         for i, line in enumerate(lines):
-            m = line_set.match(line) or line_unset.match(line)
-            if not m:
+            state = self._parse_sdkconfig_bool_line(line)
+            if not state or state[0] not in updates:
                 continue
-            sym = m.group(1)
-            if sym not in updates:
-                continue
+            sym, _ = state
             desired = updates[sym]
             lines[i] = f'CONFIG_{sym}=y' if desired else f'# CONFIG_{sym} is not set'
             fixed_items.append(f'CONFIG_{sym} -> {"y" if desired else "not set"}')

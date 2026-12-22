@@ -375,15 +375,18 @@ I2S PDM 输出可直接驱动 PDM 扬声器或 PDM 功放，无需外部编解�
         # Direct mapping to audio_codec_cfg_t.adc_cfg.
         adc_cfg:
           digital_mic: false
-          # ADC channel logical labels (supports the following only), comma separated string, MSB to LSB:
+          # ADC 通道标签按 codec_dev 逻辑通道编号排列，从 1 开始。
           # - FC: Front Center
           # - RE: Reference
           # - FL/FR: Front Left/Right
           # - SL/SR: Side Left/Right
           # - BL/BR: Back Left/Right
           # - NA: Not Available/Not Enable
-          # Labels are in codec_dev 2.0 channel order, from LSB to MSB.
           label: []
+
+        # 可选录音麦克风坐标。没有坐标时可省略或填写 []。
+        # 每项包含 adc_label_id（adc_cfg.label 中从 1 开始的位置）及以米为单位的 x、y、z。
+        mic_coord: []
 
         # Direct mapping to audio_codec_cfg_t.dac_cfg. Configure only when the codec supports it.
         dac_cfg:
@@ -620,6 +623,95 @@ I2S PDM 输出可直接驱动 PDM 扬声器或 PDM 功放，无需外部编解�
 - ``esp_friends_boards/esp32_s3_korvo_2l/board_peripherals.yaml``：STD I2S 输入/输出配置。
 - ``esp_boards/esp32_s3_korvo_2_3/board_devices.yaml``：ES8311 播放和 ES7210 录音配置。
 - ``esp_boards/esp32_s3_korvo_2_3/board_peripherals.yaml``：TDM I2S 输入/输出配置。
+
+.. _audio-codec-mic-coordinates:
+
+麦克风坐标
+----------------------
+
+录音设备可通过 ``config.mic_coord`` 描述麦克风的物理位置。每项通过 ``adc_label_id`` 标识一个麦克风。该值是 ``adc_cfg.label`` 中从 1 开始的位置，与 ``esp_codec_dev`` 的逻辑通道编号对应。每个编号只能使用一次，且须指向 ``FL`` 或 ``FR`` 等麦克风标签。\ ``RE`` 和 ``NA`` 通道无需坐标。同一标签重复出现时，通过各自的位置区分对应的麦克风。\ ``x``、\ ``y`` 和 ``z`` 均使用以米为单位的有限数值。
+
+例如，可将以下配置片段加入 ``board_devices.yaml`` 中的 ``audio_adc`` 录音设备。两个前置麦克风沿 x 轴相距 5 cm，以两者的中点为原点。
+
+.. code-block:: yaml
+
+    config:
+      adc_enabled: true
+      adc_cfg:
+        label: [FL, FR, RE, NA]
+      mic_coord:
+        - {adc_label_id: 1, x: -0.025, y: 0, z: 0}  # 左前麦克风
+        - {adc_label_id: 2, x:  0.025, y: 0, z: 0}  # 右前麦克风
+
+通过 :cpp:func:`esp_board_manager_get_device_config` 读取 ``dev_audio_codec_config_t`` 配置。\ ``cfg->mic_num`` 表示坐标条目数，\ ``cfg->mic_coord[i]`` 的类型为 ``board_codec_mic_coord_t``，包含 ``adc_label_id``、\ ``x``、\ ``y`` 和 ``z``。省略 ``mic_coord`` 或填写 ``[]`` 时，坐标条目数为零，坐标指针为 ``NULL``。
+
+ESP-SR AFE 输入布局
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+使用包含 ``afe_config_init_with_layout()`` 的 ESP-SR 版本（例如 3.0.0 及以上）。按 AFE 要求（如 16 kHz、16-bit 交织 PCM）调用 ``esp_codec_dev_open()`` 打开录音设备后，可通过以下四步直接组装 AFE 输入布局：读取板级 ``adc_cfg.label`` 与 ``mic_coord``、调用 ``esp_codec_dev_get_data_layout()`` 获取内存中交织 PCM 帧的通道顺序、按每个槽位的逻辑通道编号映射角色（``M`` 为麦克风、``R`` 为播放参考、``N`` 为未使用）并对齐坐标、传入 ``afe_config_init_with_layout()``。传给 ESP-SR 的坐标应采用右手坐标系；若应用需要将某路物理麦克风屏蔽为 ``X``，仍须按槽位顺序在 ``mic_coord`` 中保留该麦克风的坐标。
+
+对于上面的配置，如果实际映射为 ``ESP_CODEC_DEV_CHANNEL_MAP_4CH(2, 3, 1, 4)``，则 PCM 帧内的顺序是 ``FR, RE, FL, NA``。保持此顺序将 ``esp_codec_dev_read()`` 读出的四通道 PCM 直接喂给 AFE，输入格式为 ``MRMN``，坐标数组依次放入右前、左前两个麦克风的坐标。
+
+.. code-block:: c
+
+    // Open capture with 16 kHz / 16-bit interleaved PCM before running the steps below.
+    const dev_audio_codec_config_t *cfg = NULL;
+    const dev_audio_codec_handles_t *handles = NULL;
+    esp_board_manager_get_device_config("audio_adc", (void **)&cfg);
+    esp_board_manager_get_device_handle("audio_adc", (void **)&handles);
+
+    // 1. Map adc_cfg.label (1-based) to AFE roles: 'M' (mic), 'R' (ref), 'N' (unused).
+    char roles[ESP_CODEC_DEV_MAX_MAP_CHANNELS] = {0};
+    int adc_count = 0;
+    for (const char *p = cfg->codec_adc_cfg.label; p && *p && adc_count < ESP_CODEC_DEV_MAX_MAP_CHANNELS; ) {
+        p += strspn(p, " ,");
+        if (!*p) {
+            break;
+        }
+        roles[adc_count++] = (strncmp(p, "RE", 2) == 0) ? 'R' :
+                             (strncmp(p, "NA", 2) == 0) ? 'N' : 'M';
+        p = strchr(p, ',');
+    }
+
+    // 2. Query the actual PCM channel order from esp_codec_dev.
+    esp_codec_dev_channel_map_t map = {0};
+    esp_codec_dev_get_data_layout(handles->codec_dev, &map);
+    const uint8_t ch_ids[8] = {
+        map.ch1, map.ch2, map.ch3, map.ch4, map.ch5, map.ch6, map.ch7, map.ch8,
+    };
+
+    // 3. Build input_format and align mic_coord in PCM slot order.
+    char input_format[ESP_CODEC_DEV_MAX_MAP_CHANNELS + 1] = {0};
+    PlaneCoord coords[AFE_MAX_MIC_NUM];
+    int mic_count = 0;
+    for (int slot = 0; slot < ESP_CODEC_DEV_MAX_MAP_CHANNELS && ch_ids[slot] > 0 && ch_ids[slot] <= adc_count; ++slot) {
+        uint8_t id = ch_ids[slot];
+        char role = roles[id - 1];
+        input_format[slot] = role;
+        if (role == 'M' && cfg->mic_num > 0 && mic_count < AFE_MAX_MIC_NUM) {
+            for (int i = 0; i < cfg->mic_num; ++i) {
+                if (cfg->mic_coord[i].adc_label_id == id) {
+                    coords[mic_count++] = (PlaneCoord){
+                        .x = cfg->mic_coord[i].x,
+                        .y = cfg->mic_coord[i].y,
+                        .z = cfg->mic_coord[i].z,
+                    };
+                    break;
+                }
+            }
+        }
+    }
+
+    // 4. Initialize ESP-SR AFE (use AFE_TYPE_MIMO with VADNet when DOA is required).
+    const afe_input_layout_t layout = {
+        .input_format = input_format,
+        .mic_coord = coords,
+    };
+    afe_config_t *afe_cfg = (cfg->mic_num > 0)
+        ? afe_config_init_with_layout(&layout, models, AFE_TYPE_FAR_FIELD, AFE_MODE_LOW_COST)
+        : afe_config_init(input_format, models, AFE_TYPE_FD, AFE_MODE_LOW_COST);
+
+开发板省略 ``mic_coord`` 时直接回退为 ``afe_config_init()``。创建完 AFE 实例后，按 ``get_feed_chunksize() * get_feed_channel_num() * sizeof(int16_t)`` 字节从 ``esp_codec_dev_read()`` 读取交织 PCM，直接传给 ``afe_handle->feed()``，使用完配置后调用 ``afe_config_free(afe_cfg)`` 释放。
 
 .. _audio-codec-notes:
 

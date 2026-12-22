@@ -2,9 +2,10 @@
 
 [English](README.md)
 
-在线文档：[乐鑫板卡管理指南](https://docs.espressif.com/projects/esp-board-manager/zh_CN/latest/index.html)
-
-Board Manager 网页工具：[https://board-manager.espressif.com](https://board-manager.espressif.com)
+- 官网主页：[https://board-manager.espressif.com/zh-hans](https://board-manager.espressif.com/zh-hans)
+- 生态社区：[https://board-manager.espressif.com/zh-hans/community](https://board-manager.espressif.com/zh-hans/community)
+- 在线配置工具：[https://board-manager.espressif.com/zh-hans/configurator](https://board-manager.espressif.com/zh-hans/configurator)
+- 在线文档：[乐鑫板卡管理指南](https://docs.espressif.com/projects/esp-board-manager/zh_CN/latest/index.html)
 
 这是由 Espressif 开发的专注于开发板设备初始化的板级管理组件。使用 YAML 文件来描述主控制器和外部功能设备的配置，能够自动生成配置代码，简化了添加新板子的过程。提供了统一的设备管理接口，不仅提高了设备初始化代码的可重用性，还简化了应用程序对各种开发板的适配。
 
@@ -51,6 +52,7 @@ esp_board_manager/
 │   ├── CMakeLists.txt
 │   ├── idf_component.yml
 │   ├── gen_board_device_custom.h    # 仅使用自定义设备时生成
+│   ├── gen_board_device_defines.h   # 可选的设备编译期宏（--gen-defines）
 │   └── Kconfig.projbuild            # 为当前选中的板子生成
 ```
 
@@ -84,30 +86,27 @@ pip install esp-bmgr-assist -i https://pypi.tuna.tsinghua.edu.cn/simple
 
 #### 1.1 从组件仓库自动下载 ESP Board Manager 组件
 
-* 直接使用 `idf.py add-dependency esp_board_manager` 将 **esp_board_manager** 添加为依赖组件
-
-* 或是手动将以下内容添加到你的 `idf_component.yml` 文件:
+在 ESP-IDF 工程根目录执行 `idf.py add-dependency espressif/esp_board_manager`。也可以手动编辑 `main/idf_component.yml`。如果文件已有 `dependencies`，将组件添加到该节点下。
 
 ```yaml
-espressif/esp_board_manager:
-  version: "*"
-  require: public
+dependencies:
+  espressif/esp_board_manager:
+    version: "*"
+    require: public
 ```
 
-运行 `idf.py set-target` 或 `idf.py menuconfig` 来自动将 **esp_board_manager** 组件下载到 `YOUR_PROJECT_ROOT_PATH/managed_components/espressif__esp_board_manager`。
+安装 `esp-bmgr-assist` 后，首次执行 `idf.py bmgr` 即可触发下载。组件会安装到工程的 `managed_components/espressif__esp_board_manager/` 目录。
 
 #### 1.2 使用本地的 ESP Board Manager 组件
 
-将以下内容添加到你的 idf_component.yml 文件:
+如果使用本地源码，在 `main/idf_component.yml` 中改用以下配置。将 `override_path` 替换为本地 `esp_board_manager` 组件目录，`esp-bmgr-assist` 会从该目录加载 `bmgr` 命令。
 
 ```yaml
-espressif/esp_board_manager:
-  override_path: /PATH/TO/YOUR_PATH/esp_board_manager
-  version: "*"
-  require: public
+dependencies:
+  espressif/esp_board_manager:
+    override_path: /path/to/esp_board_manager
+    require: public
 ```
-
-> **注意:** 如果已经安装 `esp-bmgr-assist`，下载完成后即可直接使用 Board Manager，不需要手动设置 `IDF_EXTRA_ACTIONS_PATH`，也不用运行 `idf.py set-target` 或 `idf.py menuconfig` 来下载组件，直接使用 Board Manager 命令也可以自动触发组件下载。
 
 ### 2. 扫描并选择板子
 
@@ -133,31 +132,15 @@ idf.py bmgr -l esp_boards
 
 Auto-amend 也会在默认扫描路径（包括工程 `components/`、managed board 组件和 `-c` 路径）中查找与所选板名同名且包含 `board_amend.yaml` 的目录。因此，将 overlay 放在 `components/board_overlays/<板名>/` 后，执行 `idf.py bmgr -b <板名>` 即可自动应用，无需 `-c`。overlay 根位于这些扫描路径之外时，再用 `-c <overlay根目录>` 指定。目录需包含 `board_amend.yaml`，且不能同时是完整开发板目录。
 
-然后通过名称或索引选择您的目标板子：
+在工程根目录选择一块开发板。以下命令选择 ESP-VoCat 1.2。使用 ESP32-S3-DevKitC-1 时，改用 `idf.py bmgr -b esp32_s3_devkitc_1`。也可以将板名替换为本次 `idf.py bmgr -l` 列出的序号。
 
 ```bash
-idf.py bmgr -b YOUR_TARGET_BOARD
+idf.py bmgr -b esp_vocat_1_2
 ```
 
-例如：
+查看日志中的 `Resolved board` 确认选中的板卡。BMGR 将板级配置生成到工程的 `components/gen_bmgr_codes/` 目录。日志还会单独列出 BMGR 组件目录，从组件仓库安装时通常为 `managed_components/espressif__esp_board_manager/`。
 
-```bash
-idf.py bmgr -b esp_vocat_1_2  # 板子名称
-idf.py bmgr -b 3              # 板子索引
-```
-
-如果需要切换其他的板子，可以执行以下命令，
-
-> **注意:** 对于从仓库下载组件的用户，请先确保组件没有被删除，如果 `YOUR_PROJECT_ROOT_PATH/managed_components/espressif__esp_board_manager` 目录不存在了，请先执行`idf.py set-target` 或 `idf.py menuconfig` 来重新下载组件。
-
-```bash
-idf.py bmgr -x  # 清除当前板子配置
-idf.py bmgr -b OTHER_BOARD
-```
-
-> **注意:** 更多用法可以查看 [命令行选项](#命令行选项)。等价旧命令可将上述示例中的 `idf.py bmgr` 替换为 `idf.py gen-bmgr-config`
-
-此时板子配置文件会自动生成到 `YOUR_PROJECT_ROOT_PATH/components/gen_bmgr_codes` 路径，执行到这一步，初始化开发板所需的文件就已经生成完毕，接下来可以在您的应用程序中进行测试。
+切换板卡时，用新板名重新执行 `idf.py bmgr -b <board>` 即可。更多用法请查看[命令行选项](#命令行选项)。
 
 > **注意:** 编译前请保证 `components/gen_bmgr_codes` 为最新（执行 `idf.py bmgr -b <board>` 或 `idf.py gen-bmgr-config -b <board>`），否则 CMake 或编译可能失败。若已有 `sdkconfig` 且与 `board_manager.defaults` 不一致，扩展仅 **打印警告**；可设置 `ESP_BOARD_MANAGER_SKIP_SDKCONFIG_CHECK=1` 跳过。
 
@@ -218,54 +201,55 @@ Metadata 规则：
 
 ### 3. 在您的应用程序中使用
 
-```c
-#include <stdio.h>
-#include "esp_log.h"
-#include "esp_err.h"
-#include "esp_board_manager_includes.h"
+用下面的 C 代码替换工程中定义 `app_main` 的源文件内容（例如 `main/main.c`）。两块板使用同一份代码，都会打印板卡信息。
 
-static const char *TAG = "MAIN";
+- **ESP-VoCat 1.2** 读取 `display_lcd` 的配置，打印 `LCD resolution: 360 x 360`。读取配置无需初始化屏幕，屏幕不会显示图像。
+- **ESP32-S3-DevKitC-1 v1.1** 初始化 `led_strip`，将板载 RGB LED 点亮为绿色，然后释放驱动。默认板级配置使用 GPIO38，v1.0 的 LED 接在 GPIO48。
+
+```c
+#include <stddef.h>
+#include "sdkconfig.h"
+#include "esp_err.h"
+#include "esp_log.h"
+#include "esp_board_manager_includes.h"
 
 void app_main(void)
 {
-    // 初始化板级管理器，这将自动初始化所有外设和设备
-    ESP_LOGI(TAG, "Initializing board manager...");
-    int ret = esp_board_manager_init();
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to initialize board manager");
-        return;
+    ESP_ERROR_CHECK(esp_board_manager_print_board_info());
+
+#ifdef CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUPPORT
+    if (esp_board_manager_check_name("display_lcd")) {
+        void *config = NULL;
+        ESP_ERROR_CHECK(esp_board_manager_get_device_config("display_lcd", &config));
+        const dev_display_lcd_config_t *lcd = config;
+        ESP_LOGI("main", "LCD resolution: %d x %d", lcd->lcd_width, lcd->lcd_height);
     }
-    // 获取设备句柄，根据所选板子 board_devices.yaml 中的设备命名获取句柄
-    dev_display_lcd_handles_t *lcd_handle;
-    ret = esp_board_manager_get_device_handle("display_lcd", &lcd_handle);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to get LCD device");
-        return;
+#endif
+
+#ifdef CONFIG_ESP_BOARD_DEV_LED_STRIP_SUPPORT
+    if (esp_board_manager_check_name("led_strip")) {
+        ESP_ERROR_CHECK(esp_board_manager_init_device_by_name("led_strip"));
+        void *handle = NULL;
+        ESP_ERROR_CHECK(esp_board_manager_get_device_handle("led_strip", &handle));
+        const dev_led_strip_handles_t *led = handle;
+        ESP_ERROR_CHECK(led_strip_set_pixel(led->strip_handle, 0, 0, 16, 0));
+        ESP_ERROR_CHECK(led_strip_refresh(led->strip_handle));
+        ESP_ERROR_CHECK(esp_board_manager_deinit_device_by_name("led_strip"));
     }
-    // 对于可选设备，建议先判断是否存在，再尝试 get_handle，避免无意义 error log
-    if (esp_board_manager_check_name("lcd_touch")) {
-        void *touch_handle = NULL;
-        ret = esp_board_manager_get_device_handle("lcd_touch", &touch_handle);
-        if (ret != ESP_OK) {
-            ESP_LOGW(TAG, "Touch device exists but handle is unavailable");
-        }
-    }
-    // 获取设备配置，根据所选板子 board_devices.yaml 中的设备命名获取设备配置
-    dev_audio_codec_config_t *device_config;
-    ret = esp_board_manager_get_device_config("audio_dac", &device_config);
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "Failed to get device config");
-        return;
-    }
-    // 打印板子信息
-    esp_board_manager_print_board_info();
-    // 打印板级管理器状态
-    esp_board_manager_print();
-    // 使用句柄...
+#endif
 }
 ```
 
-> **注意:** 在 [`examples`](examples) 路径下提供了使用 `esp_board_manager` 初始化设备并获取句柄进行使用的简单样例可供参考。
+`#ifdef` 让编译器只处理已启用的设备类型。运行时，`esp_board_manager_check_name()` 再检查所选板上是否有对应名称。两个查询接口的输出参数都是 `void **`，因此要传入 `void *` 变量的地址，再将结果赋给具体类型的指针。
+
+在工程根目录编译并烧录，将 `PORT` 替换为开发板的串口。
+
+```bash
+idf.py build
+idf.py -p PORT flash monitor
+```
+
+需要实际驱动屏幕或播放音频时，请参考 [LVGL 显示示例](https://components.espressif.com/components/espressif/esp_board_manager/examples/display_lvgl?language=zh)和[内嵌音乐示例](https://components.espressif.com/components/espressif/esp_board_manager/examples/play_embed_music?language=zh)。
 
 ## 支持的组件
 
@@ -297,6 +281,10 @@ void app_main(void)
 - `guition/guition_boards`
   - GitHub 链接：[Guition-JC/Guition](https://github.com/Guition-JC/Guition)
   - ESP Component Registry 链接：[guition/guition_boards](https://components.espressif.com/components/guition/guition_boards)
+
+- `lilygo/lilygo_boards`
+  - GitHub 链接：[Xinyuan-LilyGO/LilyGoLib/tree/master/lilygo_boards](https://github.com/Xinyuan-LilyGO/LilyGoLib/tree/master/lilygo_boards)
+  - ESP Component Registry 链接：[lilygo/lilygo_boards](https://components.espressif.com/components/lilygo/lilygo_boards)
 
 ### 支持的设备类型
 
@@ -360,6 +348,7 @@ void app_main(void)
 --peripherals-only               # 仅生成外设相关输出；跳过设备生成
 --devices-only                   # 仅生成设备相关输出；仍会加载外设配置作为设备引用
 --kconfig-only                   # 仅生成 Kconfig 文件；跳过板级代码生成和 sdkconfig 清理
+--gen-defines                    # 生成 gen_board_device_defines.h（默认关闭）
 ```
 
 **SDKconfig 行为：**
@@ -482,7 +471,7 @@ ESP Board Manager 使用 `gen_bmgr_config_codes.py` 进行代码生成，它在�
 
 `esp_board_manager` 支持模块化定制自己的开发板，具体的使用方法请参考：[创建开发板指南](https://docs.espressif.com/projects/esp-board-manager/zh_CN/latest/create-board/index.html)
 
-`esp_board_manager` 提供了在线配置工具 [乐鑫板卡管理器](https://board-manager.espressif.com/)，可以在浏览器中创建开发板配置、导出板卡配置文件，具体用法请参考：[使用网页创建开发板](https://docs.espressif.com/projects/esp-board-manager/zh_CN/latest/create-board/web-create.html)
+`esp_board_manager` 提供了在线配置工具 [乐鑫板卡管理器在线配置工具](https://board-manager.espressif.com/zh-hans/configurator)，可以在浏览器中创建开发板配置、导出板卡配置文件，具体用法请参考：[使用网页创建开发板](https://docs.espressif.com/projects/esp-board-manager/zh_CN/latest/create-board/web-create.html)
 
 ## 配置扩展与运行时覆盖
 
@@ -620,7 +609,18 @@ export ESP_BOARD_MANAGER_SKIP_SOC_CAPABILITY_CHECK=1
 
 1. 将 `sdkconfig` 备份到 `components/gen_bmgr_codes/sdkconfig.bmgr_board.old` 并删除原文件，以防止旧板子的配置残留（例如不同芯片的 CONFIG_IDF_TARGET、不同板子的设备使能配置等）影响新板子
 2. 根据 `boards/<board_name>/sdkconfig.defaults.board` 生成 `board_manager.defaults` 文件，包含板子特定配置
-3. 配置会在 build/menuconfig/reconfigure 时（仅当项目尚无 `sdkconfig` 时）通过 `SDKCONFIG_DEFAULTS` 自动应用。默认值按如下顺序组装，靠后者优先级更高：项目 `sdkconfig.defaults`（最低）→ `board_manager.defaults`（板级，含 amend）→ 环境变量 `SDKCONFIG_DEFAULTS` → `-D SDKCONFIG_DEFAULTS`（最高）。也就是说板级默认值始终高于项目 `sdkconfig.defaults`；如需做板级差异化的 sdkconfig 覆盖，请使用 amend（auto-amend 或 `-a/--amend`），不要指望项目默认值压过板子。当项目 `sdkconfig.defaults` 设置了与板子同名的符号时，板子优先生效，并打印一条非阻断 warning。CI 或临时覆盖请用环境变量或 `-D SDKCONFIG_DEFAULTS=`。
+
+当工程没有 `sdkconfig` 时，BMGR 为 `idf.py build`、`idf.py menuconfig` 和 `idf.py reconfigure` 组装默认值文件列表。靠后的文件优先级更高。
+
+1. 工程 `sdkconfig.defaults`
+2. 生成的 `board_manager.defaults`（含 amend）
+3. 环境变量 `SDKCONFIG_DEFAULTS`
+4. 工程根目录下的 `board_manager.defaults.<board_name>`（如存在）
+5. 显式指定的 `-D SDKCONFIG_DEFAULTS`
+
+文件后缀须与实际选中的开发板名称完全一致。如果 `-D SDKCONFIG_DEFAULTS` 也列出了同一路径，该文件仅按其在显式列表中的位置加载一次。
+
+已有 `sdkconfig` 时，普通构建中的 BMGR 检查只提示配置差异。用 `idf.py bmgr -b <board>` 重选同一块板时，BMGR 按上述优先级更新 `sdkconfig` 中的选板和设备、外设能力配置，保留其他设置。未传入 `-D SDKCONFIG_DEFAULTS` 时，BMGR 会复用当前构建目录中缓存的显式默认值文件列表。
 
 切换板子时请始终使用 `idf.py bmgr -b` 或 `idf.py gen-bmgr-config -b`（或 `python gen_bmgr_config_codes.py`）。使用 `idf.py menuconfig` 可能导致依赖错误。
 

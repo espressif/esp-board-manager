@@ -270,3 +270,7 @@ def parse(name: str, full_config: dict, peripherals_dict=None) -> dict:
         'struct_var': f'{name}_cfg',
         'struct_init': struct_init,
     }
+
+
+def get_defines(name: str, parse_result: dict) -> dict:
+    return {'BASE_PATH': parse_result['struct_init']['vfs_config']['base_path']}

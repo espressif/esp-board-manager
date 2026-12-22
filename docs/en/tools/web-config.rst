@@ -10,7 +10,7 @@ The tool supports creating new board configurations, importing existing configur
 Web Link
 ----------------
 
-ESP Board Manager Web Configurator (https://board-manager.espressif.com)
+ESP Board Manager Web Configurator (https://board-manager.espressif.com/en/configurator)
 
 .. figure:: ../../_static/tools/bmgr_web_en.png
    :align: center
@@ -50,7 +50,7 @@ Boundaries
 Feedback Entries
 ----------------
 
-The home page footer provides two feedback entries:
+The home page footer provides two feedback entries (see the bottom buttons in the screenshot above):
 
-- **Report a web usage issue**: report problems with the Web Configurator itself, at https://board-manager.espressif.com/debug-collector/feedback .
-- **Share board debugging experience**: submit experience gathered during board adaptation and debugging, at https://board-manager.espressif.com/debug-collector/board-tips .
+- **Report web UI issues**: click the **Report web UI issues** button at the bottom of the page to submit feedback about the Web Configurator via the popup dialog.
+- **Share board debugging tips**: click the **Share board debugging tips** button at the bottom of the page, or visit https://board-manager.espressif.com/en/board-tips directly, to share experience gathered during board adaptation and debugging.

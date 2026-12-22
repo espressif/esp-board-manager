@@ -20,7 +20,8 @@ ESP Board Manager 的乐鑫官方板卡定义组件。
 
 ## 已知兼容性问题
 
-- 本组件 `0.7.3` 及更新版本要求配合 `0.7.6` 或更高版本的 `espressif/esp_board_manager` 使用，以支持通过 `init_level` 配置 GPIO 控制设备的初始化电平。
+- 本组件 `1.0.0-beta1` 及更新版本要求配合 `1.0.0-beta1` 或更高版本的 `espressif/esp_board_manager` 使用，以支持屏幕局部刷新对齐（`area_align_x`、`area_align_y`）和 TE 引脚配置（`te_gpio_num`）。
+- 本组件 `0.7.3` 版本要求配合 `0.7.6` 或更高版本的 `espressif/esp_board_manager` 使用，以支持通过 `init_level` 配置 GPIO 控制设备的初始化电平。
 - 本组件 `0.6.0` 至 `0.7.2` 版本要求配合 `0.7.1` 或更高版本的 `espressif/esp_board_manager` 使用。
 
 ## 支持的板级

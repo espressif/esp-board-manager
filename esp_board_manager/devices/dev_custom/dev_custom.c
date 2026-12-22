@@ -25,11 +25,11 @@ int dev_custom_init(void *cfg, int cfg_size, void **device_handle)
     if (desc && desc->init_func) {
         void *user_handle = NULL;
         int ret = desc->init_func(cfg, cfg_size, &user_handle);
+        *device_handle = user_handle;
         if (ret != 0) {
             ESP_LOGE(TAG, "Custom device '%s' init failed with error: %d", base_cfg->name, ret);
             return ret;
         }
-        *device_handle = user_handle;
     } else {
         // No custom function registered, use default behavior
         ESP_LOGW(TAG, "No custom init function registered for device '%s', using default behavior", base_cfg->name);

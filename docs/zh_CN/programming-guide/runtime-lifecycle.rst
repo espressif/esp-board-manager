@@ -24,8 +24,8 @@
 - ``depends_on``\ **声明设备间的初始化依赖**：当 device 配置了 ``depends_on`` 时，:cpp:func:`esp_board_device_init` 在初始化该 device 之前会递归先初始化所列依赖设备，与 YAML 中条目的前后顺序无关，无需在 ``board_devices.yaml`` 中手动保证顺序。依赖设备若已由其他路径初始化（``ref_count > 0``），不会重复创建实例。依赖的设备类型不限，一个设备可以声明多个依赖项。
 - **反初始化按引用计数收敛**：设备和外设内部均维护引用计数（``ref_count``）。重复初始化同一对象时，不会重复创建实例，而是增加引用计数。计数降至 0 时才真正释放。
 - ``init_skip``\ **跳过自动初始化**：对于 ``init_skip: true`` 的 device 或 peripheral，:cpp:func:`esp_board_manager_init` 不会自动创建运行时句柄。跳过的设备需通过 :cpp:func:`esp_board_manager_init_device_by_name` 初始化；跳过的外设需调用 :cpp:func:`esp_board_periph_init`，或初始化引用它的设备。之后再调用 :cpp:func:`esp_board_manager_get_device_handle` 或 :cpp:func:`esp_board_manager_get_periph_handle` 获取句柄。
-- ``power_ctrl_device``\ **控制设备上电时序**：当 device 声明了 ``power_ctrl_device`` 时，BMGR 在初始化该 device 之前先通过对应的 ``power_ctrl`` 设备执行上电动作；反初始化时也会触发下电。``power_ctrl_device`` 是专门针对供电控制的设备间引用，被引用的设备类型必须为 ``power_ctrl``。与 ``depends_on`` 相比，``power_ctrl_device`` 额外触发上电与下电动作，并提供运行时的电源控制 API :cpp:func:`esp_board_device_power_ctrl`，作用不局限于保证初始化顺序。
-- 结合使用 ``depends_on`` 与 ``power_ctrl_device``，可以保证即使通过 :cpp:func:`esp_board_manager_init_device_by_name` 单独初始化某个设备，也不会因供电或其他依赖问题导致初始化失败。
+- ``power_ctrl_device``\ **指定供电设备**。BMGR 在初始化设备驱动前请求上电。若自动上电失败且控制器已完成回滚，BMGR 会记录警告并继续尝试初始化驱动。若控制器清理失败，BMGR 会拒绝初始化该设备。驱动启动成功后，再次初始化同一设备时会重试上电。
+- 多个设备共享同一个电源控制器时，每个设备实例独立持有引用。同一设备的 ``depends_on`` 和 ``power_ctrl_device`` 指向同一控制器时，只持有一份引用。最后一个用户释放控制器时，BMGR 调用控制器的清理函数。实际是否断电取决于该控制器的实现。
 
 BMGR 的运行时模型不会将所有初始化逻辑压缩到一次 ``init()`` 调用中，而是按板级描述组织初始化顺序，同时保留引用计数、延迟初始化、设备间依赖和电源控制等运行时行为。
 
@@ -48,18 +48,21 @@ prepare 正常可用时，单个设备或外设按以下规则处理：
    * - init 失败，资源已清理，初始化函数返回空句柄
      - 清除该资源的占用记录
      - 解决失败原因后可重试 init
-   * - init 失败，资源没有清理完，初始化函数仍返回非空句柄
-     - 保留句柄、配置和依赖引用，但不提供可用句柄；该资源后续 init 和 deinit 均返回 ``ESP_ERR_INVALID_STATE``
-     - 该资源无法通过 BMGR 恢复，需重启后再使用
-   * - init 成功，之后正常调用 deinit 时清理失败
-     - 保留原句柄和引用计数
-     - 可以重试 deinit
+   * - 其他设备仍在使用待释放的设备
+     - 在调用驱动前拒绝释放，保留原句柄和引用计数
+     - 先释放依赖该设备的使用者
+   * - init 失败并返回非空句柄，或回滚依赖时清理失败
+     - 保留配置和尚未释放的依赖，不提供可用句柄
+     - 重启后才能再次使用受影响的资源
+   * - 最后一次 deinit 已开始，驱动或依赖清理失败
+     - 返回清理错误，引用计数保持为零，旧句柄失效
+     - 丢弃借用的句柄，重启后才能再次使用受影响的资源
 
-第二种情况只限制该资源，不会单独把 prepare 改为失败状态。其依赖和供电资源也可能继续被占用。如果资源遗留又导致 prepare 失败，则适用 :ref:`bmgr-prepare-failure` 中的全局限制。
+例如，屏幕驱动可能已经删除面板，随后释放 I2C 总线时才报错。应用应在最后一次 deinit 前停止使用面板，不能根据错误返回值判断原面板仍然可用。
 
-BMGR 根据“初始化函数返回失败且输出句柄非空”判断是否有遗留资源，不会自行检查驱动是否完成回滚。驱动没有通过句柄报告的遗留资源，BMGR 无法自动检测。
+清理不完整时，BMGR 会打印 ``restart required``。对该资源再次调用 init 或 deinit 均返回 ``ESP_ERR_INVALID_STATE``。查询句柄会失败并将输出指针置空，配置和驱动回调也不能再替换或恢复。批量释放会返回错误，不再调用失败的清理回调。由于失败的设备可能仍占用总线，BMGR 会跳过外设批量释放。仍可按名称单独释放无关资源。应用自行决定何时重启。
 
-存在遗留资源时，BMGR 会打印 ``restart required`` 日志，并拒绝该资源后续 init/deinit，直到系统重启。首次 init 失败仍按该接口原有规则返回错误，没有专门表示“需要重启”的错误码。框架不会自动调用 ``esp_restart()``；应用自行决定是否重启。
+上述限制只针对受影响的资源。其他独立设备仍可用。若 prepare 本身失败，则适用 :ref:`bmgr-prepare-failure` 中的全局限制。初始化函数回滚不完整时，必须返回错误和非空句柄。BMGR 无法检测驱动未上报的清理错误。
 
 批量入口 :cpp:func:`esp_board_device_init_all` 与 :cpp:func:`esp_board_periph_init_all` 会先完成 prepare，再遍历 descriptor；所有条目均为 ``init_skip: true`` 时也会执行 prepare。prepare 失败时立即返回错误。prepare 成功后，单个驱动的初始化错误会记录到日志，并继续初始化其余资源。
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Bug Fixes
+
+- Honor local board component overrides when `idf.py bmgr` first downloads ESP Board Manager.
+
 ## 0.8.4
 
 ### Bug Fixes

@@ -52,15 +52,16 @@ typedef struct {
 int periph_gpio_init(void *cfg, int cfg_size, void **periph_handle);
 
 /**
- * @brief  Deinitialize a GPIO pin or set of pins
+ * @brief  Release a GPIO peripheral handle
  *
- *         This function deinitializes one or more GPIO pins.
+ *         Releases any native output reservation acquired during initialization.
+ *         The pin keeps its current configuration, including drive mode, pulls and
+ *         output level. Set the desired idle level before releasing the handle.
  *
- * @param[in]  periph_handle  Not used; pass NULL
+ * @param[in]  periph_handle  Handle returned by periph_gpio_init(), or NULL
  *
  * @return
- *       - 0   On success
- *       - -1  On error
+ *       - 0  after releasing the handle, or when periph_handle is NULL
  */
 int periph_gpio_deinit(void *periph_handle);
 

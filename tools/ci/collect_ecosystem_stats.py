@@ -16,7 +16,6 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from fnmatch import fnmatchcase
 from html import escape
 from http.client import IncompleteRead
 from pathlib import Path, PurePosixPath
@@ -24,11 +23,10 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
-import yaml
-
 from discover_board_stats import CollectionError, discover_boards
+from collect_project_stats import collect_projects, dependency_kind, is_project_evidence
 from review_board_stats import review_outside_boards
-from board_stats_decisions import apply_board_decisions
+from board_model_catalog import build_board_catalog, preserve_distinct_models
 from public_ecosystem_stats import badge
 
 
@@ -240,8 +238,10 @@ class GitHubClient:
                 page - 1, len(items), total))
         return items
 
-    def tree(self, repo, revision):
+    def tree(self, repo, revision, *, allow_truncated=False):
         response = self.get('/repos/{}/git/trees/{}?recursive=1'.format(repo, revision))
+        if allow_truncated and response and response.get('truncated') is True:
+            return None
         if not response or response.get('truncated') is not False:
             raise CollectionError('Incomplete repository tree: ' + repo)
         entries = response['tree']
@@ -265,13 +265,15 @@ class PartitionedGitHubClient(GitHubClient):
     """Collect disjoint size ranges and verify every leaf with a second observation."""
 
     SEARCH_REQUEST_LIMIT = 120
+    REGISTRY_SEARCH_ALLOWANCE = 80
 
-    def __init__(self, token=None):
+    def __init__(self, token=None, *, registry_search=False):
         super().__init__(token)
         self.search_requests = 0
+        self.extra_search_requests = self.REGISTRY_SEARCH_ALLOWANCE if registry_search else 0
 
     def _before_search_request(self):
-        if self.search_requests >= self.SEARCH_REQUEST_LIMIT:
+        if self.search_requests >= self.SEARCH_REQUEST_LIMIT + self.extra_search_requests:
             raise CollectionError('GitHub search request budget exhausted; no complete search obtained')
         self.search_requests += 1
         super()._before_search_request()
@@ -390,82 +392,28 @@ def collect_boards(packs):
     return {'count': sum(pack['count'] for pack in result), 'packs': result}
 
 
-def dependency_kind(content, filename):
-    if content is None:
-        return None
-    try:
-        document = yaml.safe_load(content)
-    except yaml.YAMLError as error:
-        raise CollectionError('Invalid dependency YAML') from error
-    if not isinstance(document, dict) or not isinstance(document.get('dependencies'), dict):
-        return None
-    dependencies = document['dependencies']
-    if not any(name in dependencies for name in ('espressif/esp_board_manager', 'esp_board_manager')):
-        return None
-    return 'direct' if filename == 'idf_component.yml' else 'resolved'
-
-
-def is_project_evidence(path, excluded_paths):
-    return not any(fnmatchcase('/' + path, pattern) for pattern in excluded_paths)
-
-
-def collect_projects(client, excluded, excluded_paths=()):
-    excluded = {repo.lower() for repo in excluded}
-    metadata = {}
-    revisions = {}
-    projects = {}
-    seen_files = set()
-    for filename in ('idf_component.yml', 'dependencies.lock'):
-        for item in client.search(filename):
-            repo = item['repository']['full_name']
-            key = repo.lower()
-            path = item['path']
-            if key in excluded or PurePosixPath(path).name != filename or not is_project_evidence(path, excluded_paths):
-                continue
-            if key not in metadata:
-                metadata[key] = client.repository(repo)
-            info = metadata[key]
-            if not info or info.get('private') or info.get('fork') or info.get('is_template'):
-                continue
-            repo = info['full_name']
-            if repo.lower() in excluded:
-                continue
-            metadata[repo.lower()] = info
-            key = info['id']
-            if (key, path) in seen_files:
-                continue
-            seen_files.add((key, path))
-            if key not in revisions:
-                revisions[key] = client.default_revision(repo, info['default_branch'])
-            revision = revisions[key]
-            content, blob_sha = client.content(repo, path, revision)
-            try:
-                kind = dependency_kind(content, filename)
-            except CollectionError:
-                raise CollectionError('Invalid dependency YAML: {}/{}'.format(repo, path)) from None
-            if kind:
-                project = projects.setdefault(key, {'repository_id': key, 'repository': repo, 'url': 'https://github.com/' + repo,
-                                                    'revision': revision, 'evidence': []})
-                project['evidence'].append({'path': path, 'kind': kind, 'blob_sha': blob_sha,
-                                            'url': 'https://github.com/{}/blob/{}/{}'.format(
-                                                repo, revision, quote(path, safe='/'))})
-    return sorted(projects.values(), key=lambda project: project['repository'].lower())
-
-
 def markdown_label(value):
     return re.sub(r'([\\\[\]`*_!|])', r'\\\1', escape(' '.join(str(value).splitlines())))
 
 
-def write_report(snapshot, output):
+def _project_evidence_link(item):
+    link = '[{} ({})]({})'.format(markdown_label(item['path']), item['kind'], item['url'])
+    if item['kind'] == 'indirect':
+        link += ' via [{} {}]({})'.format(markdown_label(item['component']), markdown_label(item['requirement']),
+                                         item['registry_url'])
+    return link
+
+
+def write_report(snapshot, output, previous_boards=()):
     # Keep caller-owned snapshots intact when adding the reproducible review.
-    snapshot = dict(snapshot, boards=dict(snapshot['boards']))
-    boards = snapshot['boards']
     filters = snapshot.get('board_filters', {})
+    boards = dict(preserve_distinct_models(snapshot['boards'], filters, previous_boards))
+    snapshot = dict(snapshot, boards=boards)
     review = review_outside_boards(boards, filters.get('board_lineages', []), filters.get('board_review_matches', []))
     boards['outside_review'] = review
     summary = None
-    if 'board_decisions' in filters:
-        summary = apply_board_decisions(boards, review, filters['board_decisions'])
+    if 'board_decisions' in filters and all('definitions' in pack for pack in boards['packs']):
+        summary = build_board_catalog(boards, review, filters, previous_boards)
         boards['decision_summary'] = summary
         boards['approved_count'] = summary['approved_count']
     projects = snapshot['projects']
@@ -475,24 +423,32 @@ def write_report(snapshot, output):
         lines += ['Rescreened from the same pinned revisions / 基于同一批固定版本重新筛选: **{}**'.format(
             snapshot['reprocessed_at']), '']
     if summary is not None:
-        lines += ['Supported boards (reviewed) / 支持板卡（已审阅）: **{}**'.format(boards['approved_count']), '',
-                  'Known components / 已知组件: **{}**; approved additional models / 确认保留的范围外型号: **{}**; '
+        lines += ['Supported boards / 适配的板卡: **{}**'.format(boards['approved_count']), '',
+                  'From configured packs / 配置板包来源: **{}**; from other sources / 其他来源: **{}**; '
                   'aliases / 已归并来源: **{}**; pending / 待审候选: **{}**.'.format(
                       summary['known_count'], summary['included_count'], summary['aliased_count'], summary['pending_count']), '',
-                  'Review ledger / 人工审阅记录: **{}**. New unreviewed candidates do not increase this count. '
-                  '/ 新发现但未经审阅的候选不增加上述数量。'.format(filters['board_decisions'].get('reviewed_at', '')), '']
-    lines += ['Observed definitions before manual decisions / 人工审阅前保留的板级定义: **{}**'.format(boards['count']), '']
+                  'All sources share one model catalog. New models are added automatically. '
+                  'Additional sources of the same model count once. '
+                  '/ 所有来源使用同一份型号清单。新型号自动计入，同一型号的多个来源合并计数。', '']
+        if summary['pending_count']:
+            lines += ['See **Pending review / 待审候选** below. '
+                      'Check one option in the corresponding GitLab `ecosystem-review` issue, '
+                      'then wait for the next scan or run `confirm_ecosystem_board_reviews`. '
+                      '/ 请在对应的 GitLab `ecosystem-review` Issue 中勾选 1 项裁决，'
+                      '下次定时扫描前将自动应用，或手动运行 `confirm_ecosystem_board_reviews` 立即生效。', '']
+    lines += ['Definitions before model matching / 型号匹配前的板级定义: **{}**'.format(boards['count']), '']
     if 'search_query' in boards:
         lines += ['Configured sources are seeds. GitHub code search discovers additional public repositories; '
                   'each candidate must contain board_info.yaml, board_devices.yaml and board_peripherals.yaml '
                   'in one directory, with a chip declared in board_info.yaml. Forks, templates, caches and '
-                  'configured fixtures are excluded. Identical complete directory Git trees count once. '
+                  'configured fixtures are excluded. Identical directory trees merge unless the inventory '
+                  'or review decisions distinguish the models. '
                   'Within configured upstream families, the same vendor/model and chip count once across '
                   'historical versions and recreated repositories; genuinely new identities remain eligible. '
                   'This measures observed definitions, not unique physical models or hardware validation.', '',
                   '配置来源作为种子，同时通过 GitHub 代码搜索发现其他公开仓库。候选目录必须同时包含三个板级 YAML，'
                   '且 board_info.yaml 声明 chip；排除 fork、模板、缓存和配置列出的测试夹具。'
-                  '完整目录 Git tree 相同的副本合并；在已配置的上游家族内，同一厂商/板目录及芯片的历史版本、'
+                  '目录内容相同的副本默认合并，已确认独立的型号仍分别计数。在已配置的上游家族内，同一厂商/板目录及芯片的历史版本、'
                   '重建仓库副本只计一次，真正新增的板卡身份继续保留。'
                   '这不是唯一物理型号数，也不表示已完成硬件验证。', '',
                   'Definitions in listed sources / 已列来源中的定义: **{}**; retained outside-source definitions '
@@ -520,13 +476,11 @@ def write_report(snapshot, output):
         label = '{} / {}'.format(pack['component'], pack['path'])
         lines.append('| {} | {} | {} | [{}]({}) |'.format(
             markdown_label(label), pack['count'], pack.get('raw_count', pack['count']), pack['revision'][:12], source))
-    lines += ['', '## Outside-known candidates / 已知组件范围外候选', '',
-              'Outside definitions / 范围外定义: **{}**; possible known-model matches / 可能对应已知型号: **{}**; '
-              'no known-model match found / 未找到已知型号匹配: **{}**.'.format(
-                  review['candidate_count'], review['possible_known_count'], review['no_known_match_count']), '',
-              'Source location outside the listed components does not establish a new hardware model. '
-              'Model-name and YAML matches are review hints; they do not silently merge definitions or change the total. '
-              '/ 来源目录在已知组件之外不代表新增硬件型号。名称和 YAML 匹配是扫描提示；最终数量采用人工审阅决定。', '']
+    if summary is None:
+        lines += ['', '## Outside-known candidates / 已知组件范围外候选', '',
+                  'Outside definitions / 范围外定义: **{}**; possible known-model matches / 可能对应已知型号: **{}**; '
+                  'no known-model match found / 未找到已知型号匹配: **{}**.'.format(
+                      review['candidate_count'], review['possible_known_count'], review['no_known_match_count']), '']
     groups = (
             ('possible_known_model', '### Possible known-model matches / 可能对应已知型号'),
             ('no_known_match', '### No known-model match found / 未找到已知型号匹配'))
@@ -535,13 +489,14 @@ def write_report(snapshot, output):
     if summary is not None:
         key = 'decision'
         candidates_to_show = summary['candidates']
-        groups = (('include', '### Approved additional boards / 已确认的范围外板卡'),
-                  ('alias', '### Confirmed aliases / 已确认的同型号来源'),
+        lines += ['', '## Board catalog / 板卡清单', '']
+        groups = (('include', '### Counted models / 已计入型号'),
+                  ('alias', '### Merged sources / 已归并来源'),
                   ('pending', '### Pending review / 待审候选'))
     for status, heading in groups:
         candidates = [candidate for candidate in candidates_to_show if candidate[key] == status]
         lines += [heading, '',
-                  '| ID | Board / 板卡 | Outside source / 范围外来源 | Known match and reason / 已知对应与依据 | Decision / 筛选结论 |',
+                  '| ID | Board / 板卡 | Source / 来源 | Model match and reason / 型号匹配与依据 | Decision / 筛选结论 |',
                   '| --- | --- | --- | --- | --- |']
         for candidate in candidates:
             origin = candidate['primary']
@@ -557,6 +512,10 @@ def write_report(snapshot, output):
                 matches = markdown_label(candidate['decision_reason'])
                 if target:
                     matches = '[{}]({})<br>{}'.format(markdown_label(target['board']), target['url'], matches)
+                for possible in candidate.get('possible_matches', []):
+                    model_id = possible.get('model_id', '')
+                    suffix = ' `{}`'.format(model_id[6:18]) if model_id else ''
+                    matches += '<br>[{}]({}){}'.format(markdown_label(possible['board']), possible['url'], suffix)
             if not matches:
                 matches = '未找到匹配；不代表确认新增 / No match; not confirmed new'
             if candidate.get('note'):
@@ -565,14 +524,14 @@ def write_report(snapshot, output):
                 matches += '<br>' + ' · '.join('[evidence {}]({})'.format(index + 1, url)
                                                for index, url in enumerate(candidate['evidence']))
             decision = '待你过滤 / Pending' if summary is None else {
-                'include': '已确认保留 / Included', 'alias': '已归并 / Alias', 'pending': '待审核 / Pending'}[candidate['decision']]
+                'include': '已计入 / Included', 'alias': '已归并 / Alias', 'pending': '待审核 / Pending'}[candidate['decision']]
             lines.append('| {} | {}<br>{} | {} | {} | {} |'.format(
                 candidate['id'], markdown_label(candidate['board']), markdown_label(candidate['chip']), source, matches, decision))
         if not candidates:
             lines += ['| — | — | — | None / 无 | — |']
         lines.append('')
     lines += ['### Outside source summary / 范围外来源汇总', '',
-              '| Outside source / 范围外来源 | Candidates / 待复核定义 |', '| --- | ---: |']
+              '| Outside source / 范围外来源 | Definitions / 板级定义 |', '| --- | ---: |']
     for pack in boards['packs']:
         if pack.get('listed') or not pack['count']:
             continue
@@ -620,16 +579,21 @@ def write_report(snapshot, output):
                   'Public default-branch dependency declarations discovered by GitHub code search. '
                   'Each repository counts once; forks, templates and configured exclusions are omitted. '
                   'Dependency caches and configured vendored code paths are excluded. '
-                  'Lock files can include transitive dependencies. This is not an exhaustive GitHub census.', '',
+                  'Evidence includes locks and manifests using a Registry component that requires Board Manager.', '',
                   '按 GitHub 搜索发现的公开默认分支依赖声明核验，每个仓库计一次；排除 fork、模板和配置中的仓库。'
                   '依赖缓存和配置列出的内嵌上游代码不作为工程采用证据。'
-                  '锁文件可能包含传递依赖。此数值不代表 GitHub 上全部使用者。', '',
+                  '证据包括已解析的锁文件，以及通过注册表组件间接依赖 Board Manager 的清单。', '',
                   '| Repository / 仓库 | Evidence / 依赖声明 |', '| --- | --- |']
         for project in projects['repositories']:
-            evidence = ' · '.join('[{} ({})]({})'.format(
-                markdown_label(item['path']), item['kind'], item['url'])
-                                  for item in project['evidence'])
+            evidence = ' · '.join(_project_evidence_link(item) for item in project['evidence'])
             lines.append('| [{}]({}) | {} |'.format(project['repository'], project['url'], evidence))
+        if projects.get('pending'):
+            lines += ['', '### Unverified registry dependencies / 待核实的注册表依赖', '',
+                      '| Manifest / 工程清单 | Component / 组件 | Reason / 原因 |', '| --- | --- | --- |']
+            for item in projects['pending']:
+                lines.append('| [{} / {}]({}) | {} {} | {} |'.format(
+                    markdown_label(item['repository']), markdown_label(item['path']), item['url'],
+                    markdown_label(item['component']), markdown_label(item['requirement']), markdown_label(item['reason'])))
     project_value = str(projects['count']) if projects is not None else 'not scanned'
     files = {'stats.json': json.dumps(snapshot, ensure_ascii=False, indent=2) + '\n',
              'supported-boards.svg': badge('Supported boards' if summary is not None else 'board definitions found',
@@ -667,24 +631,30 @@ def main(argv=None):
             ledger = json.loads((args.sources.parent / sources['board_review_ledger']).read_text(encoding='utf-8'))
         if not args.boards_only and ledger is None:
             raise CollectionError('A private board_review_ledger is required for complete statistics')
-        client = PartitionedGitHubClient(token)
+        client = PartitionedGitHubClient(token, registry_search=not args.boards_only)
         boards = collect_boards(sources['board_packs']) if args.listed_boards else discover_boards(
             client, sources['board_packs'], sources.get('board_excluded_repositories', []),
             sources.get('board_excluded_paths', []), lineages=sources.get('board_lineages', []))
         boards['discovery_enabled'] = not args.listed_boards
-        repositories = None if args.boards_only else collect_projects(
-            client, sources['excluded_repositories'], sources.get('excluded_evidence_paths', []))
+        projects = None
+        if not args.boards_only:
+            from registry_dependents import load_registry_dependents
+            registry = load_registry_dependents()
+            pending = []
+            repositories = collect_projects(client, sources['excluded_repositories'], sources.get('excluded_evidence_paths', []),
+                                            registry=registry, pending=pending)
+            projects = {'count': len(repositories), 'repositories': repositories, 'pending': pending}
         snapshot = {'schema_version': 1, 'updated_at': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
-                    'boards': boards, 'projects': None if repositories is None else {'count': len(repositories), 'repositories': repositories},
+                    'boards': boards, 'projects': projects,
                     'board_filters': {key: sources.get(key, []) for key in (
                         'board_excluded_repositories', 'board_excluded_paths', 'board_lineages', 'board_review_matches')},
                     'project_filters': {key: sources.get(key, []) for key in ('excluded_repositories', 'excluded_evidence_paths')}}
         if ledger is not None:
             snapshot['board_filters']['board_decisions'] = ledger
         written = write_report(snapshot, args.output)
-        print('Reviewed boards: {}; observed definitions: {}; public dependent projects: {}; output: {}'.format(
+        print('Current scan before history matching: {} boards; observed definitions: {}; public dependent projects: {}; output: {}'.format(
             written['boards'].get('approved_count', boards['count']), boards['count'],
-            'not scanned' if repositories is None else len(repositories), args.output))
+            'not scanned' if projects is None else projects['count'], args.output))
         return 0
     except (CollectionError, OSError, KeyError, ValueError) as error:
         print('Collection failed; previous published data is unchanged: {}'.format(error), file=sys.stderr)

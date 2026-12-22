@@ -10,11 +10,16 @@
 #include "esp_log.h"
 #include "esp_err.h"
 #include "esp_lcd_panel_io.h"
+#include "sdkconfig.h"
 #include "dev_display_lcd.h"
 #include "dev_button.h"
 #include "esp_board_extra_func_entry.h"
 #include "button_interface.h"
 #include "esp_board_device.h"
+
+#ifdef CONFIG_ESP_BOARD_DEV_GPIO_EXPANDER_SUPPORT
+#include "dev_gpio_expander.h"
+#endif  /* CONFIG_ESP_BOARD_DEV_GPIO_EXPANDER_SUPPORT */
 
 #if __has_include(<esp_io_expander_tca95xx_16bit.h>)
 #define HAS_TCA95XX_16BIT  1
@@ -87,6 +92,19 @@ __attribute__((weak)) esp_err_t lcd_panel_factory_entry_t(esp_lcd_panel_io_handl
 #endif  /* defined(HAS_ST7789) */
 
 #if defined(HAS_TCA95XX_16BIT)
+static esp_io_expander_handle_t get_io_expander_handle(void)
+{
+    void *device_handle = NULL;
+    if (esp_board_device_get_handle("gpio_expander", &device_handle) != ESP_OK || device_handle == NULL) {
+        return NULL;
+    }
+#if defined(DEV_GPIO_EXPANDER_HAS_TYPED_HANDLE)
+    return ((const dev_gpio_expander_handles_t *)device_handle)->expander_handle;
+#else
+    return *(const esp_io_expander_handle_t *)device_handle;
+#endif  /* defined(DEV_GPIO_EXPANDER_HAS_TYPED_HANDLE) */
+}
+
 static uint8_t custom_button_get_level(button_driver_t *driver)
 {
     custom_button_driver_t *custom = (custom_button_driver_t *)driver;
@@ -112,16 +130,15 @@ esp_err_t custom_button_del(button_driver_t *button_driver)
 static button_driver_t *button_l_create(const dev_button_config_t *config)
 {
     custom_button_driver_t *custom = calloc(1, sizeof(custom_button_driver_t));
-    esp_io_expander_handle_t *io_handle = NULL;
     if (!custom) {
         return NULL;
     }
-    if (esp_board_device_get_handle("gpio_expander", (void *)&io_handle) != ESP_OK) {
+    custom->io_handle = get_io_expander_handle();
+    if (custom->io_handle == NULL) {
         ESP_LOGE(TAG, "Failed to get gpio_expander handle for button_l");
         free(custom);
         return NULL;
     }
-    custom->io_handle = *io_handle;
     custom->base.get_key_level = custom_button_get_level;
     custom->base.del = custom_button_del;
     custom->base.enable_power_save = false;
@@ -133,16 +150,15 @@ static button_driver_t *button_l_create(const dev_button_config_t *config)
 static button_driver_t *button_m_create(const dev_button_config_t *config)
 {
     custom_button_driver_t *custom = calloc(1, sizeof(custom_button_driver_t));
-    esp_io_expander_handle_t *io_handle = NULL;
     if (!custom) {
         return NULL;
     }
-    if (esp_board_device_get_handle("gpio_expander", (void *)&io_handle) != ESP_OK) {
+    custom->io_handle = get_io_expander_handle();
+    if (custom->io_handle == NULL) {
         ESP_LOGE(TAG, "Failed to get gpio_expander handle for button_m");
         free(custom);
         return NULL;
     }
-    custom->io_handle = *io_handle;
     custom->base.get_key_level = custom_button_get_level;
     custom->base.del = custom_button_del;
     custom->base.enable_power_save = false;

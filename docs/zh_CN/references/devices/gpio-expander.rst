@@ -8,7 +8,7 @@ GPIO 扩展器 gpio_expander
 简介
 ------
 
-``gpio_expander`` 设备用于描述通过 I2C 连接的 IO 扩展芯片，初始化后返回 ``esp_io_expander_handle_t`` 句柄。板级代码或其他设备可通过 :cpp:func:`esp_board_manager_get_device_handle` 获取该句柄，再设置扩展 IO 的方向、电平或上下拉能力。
+``gpio_expander`` 设备配置通过 I2C 连接的 IO 扩展芯片。板级代码或其他设备可使用设备句柄的 ``expander_handle`` 成员调用驱动 API，设置扩展引脚的方向、电平或上下拉。
 
 该类型适用于板上 GPIO 数量不足，或 LCD 初始化线、按键、电源控制脚接在 IO 扩展芯片上的场景。
 
@@ -54,7 +54,7 @@ I2C IO 扩展
           - i2c_name: i2c_master
             i2c_addr: [0x70, 0x7A]        # [TO_BE_CONFIRMED]
 
-``gpio_expander`` 初始化时引用 ``i2c`` 外设句柄，并按 ``i2c_addr`` 列表探测可响应的地址。驱动创建成功后，设备会按配置设置输出、输入、默认输出电平、可选输出模式以及可选上下拉。初始化完成后，BMGR 会记录探测到的有效 I2C 地址，供同一 I2C 总线上的其他逻辑使用。
+``gpio_expander`` 初始化时将 ``i2c_addr`` 中的 8 位写地址依次右移一位，再探测 I2C 总线。探测到首个响应后，BMGR 将该 7 位地址传给芯片工厂函数。工厂函数创建驱动后，BMGR 应用引脚方向、初始输出电平，以及已配置的输出模式和上下拉设置。BMGR 会将匹配的 8 位地址发布给同一 I2C 总线上的其他设备使用。
 
 GPIO API 映射
 --------------------------------------------------
@@ -79,41 +79,45 @@ Audio codec 的 ``pa_name`` 和 ``reset_name`` 绑定使用 ``int16_t`` 保存�
 I2C IO 扩展完整字段
 ^^^^^^^^^^^^^^^^^^^^^^^^^
 
+PI4IOE5V6408 示例包含输出模式和上下拉配置。
+
 .. code-block:: yaml
 
-    # Example board_devices.yaml configuration for IO expander device
-    # This shows how to integrate the IO expander device into a board configuration
+    # Example board_devices.yaml configuration for an IO expander
+    # Set the I2C address and pin assignments to match the board wiring.
 
-    # Example IO expander device configuration
-    - name: gpio_expander                 # The name of the device, must be unique
-      chip: tca9554                       # [TO_BE_CONFIRMED] The chip of the IO expander
-      type: gpio_expander                 # The type of the device, must be unique
+    - name: gpio_expander                    # The name of the device, must be unique
+      chip: pi3ioe                           # [TO_BE_CONFIRMED] PI4IOE5V6408 in this example
+      type: gpio_expander                    # The type of the device
       dependencies:
-        espressif/esp_io_expander_generic: "*"  # [TO_BE_CONFIRMED] Component dependency for the IO expander
+        espressif/esp_io_expander_pi4ioe5v6408: "*"  # [TO_BE_CONFIRMED] Match the chip and factory
       config:
-        max_pins: 8                       # Maximum number of IO pins supported
+        max_pins: 8                          # Pin count (1 to 32, default 8). Must not exceed the driver's io_count.
+                                             # Must match the driver's io_count when mapping is enabled.
         gpio_mapping:
-          enabled: false                 # Optional; requires IO_EXPANDER_ENABLE_GPIO_API_WRAPPER=y
-          start_io_num: 64                # Optional; omit to use GPIO_NUM_MAX; ranges must not overlap
-        output_io_mask: [1, 2, 3]         # List of pins configured as output, maximum number is 32
-        output_io_level_mask : [1, 1, 0]  # List of output levels for output pins (eg. set io 1,2 to high level, 3 to low level)
-        output_io_mode_mask: [0, 1, 1]    # Optional configuration, need to determine if the IO expansion chip is supported
-                                          # List of output modes for output pins (0: push-pull, 1: open-drain),
-        io_pullup_list: [1, 2]            # Optional configuration, need to determine if the IO expansion chip is supported
-                                          # List of pins configured with pull-up resistors
-        io_pulldown_list: [3, 4]          # Optional configuration, need to determine if the IO expansion chip is supported
-                                          # List of pins configured with pull-down resistors
-        input_io_mask: NULL               # List of pins configured as input (NULL if unused), maximum number is 32
+          enabled: false                     # Optional, default false. Enabling requires IO_EXPANDER_ENABLE_GPIO_API_WRAPPER=y.
+          start_io_num: 64                   # Optional, defaults to GPIO_NUM_MAX. Must be >= GPIO_NUM_MAX.
+                                             # Maps the handle's io_count pins consecutively. Ranges must not overlap.
+                                             # gpio_config uses a 64-bit mask. Use single-pin APIs for GPIO >= 64.
+        # Each pin list uses distinct integer pin numbers from 0 to max_pins - 1.
+        output_io_mask: [1, 2, 3]            # Output pins.
+        output_io_level_mask: [1, 1, 0]      # One level per output pin in the same order (0 = low, 1 = high).
+        output_io_mode_mask: [0, 0, 0]       # Optional. When set, one mode per output pin in the same order.
+                                             # 0 = push-pull, 1 = open-drain. Omit to keep the driver's mode.
+        io_pullup_list: [4]                  # Optional. Pins with pull-up enabled.
+        io_pulldown_list: [5]                # Optional. Pins with pull-down enabled, disjoint from io_pullup_list.
+        input_io_mask: [4, 5]                # Optional. Input pins, disjoint from output_io_mask. Use [] or NULL if unused.
       peripherals:
-        - i2c_name: i2c_master             # I2C peripheral used by the IO expander
-          i2c_addr: [0x70, 0x7A]          # [TO_BE_CONFIRMED] I2C address of the IO expander
+        - i2c_name: i2c_master               # I2C master peripheral used by the IO expander.
+          i2c_addr: [0x86]                   # [TO_BE_CONFIRMED] One or two 8-bit I2C write addresses.
+                                             # Each address must be even and in the range 0x02 to 0xFE.
 
 .. _gpio-expander-deps:
 
 组件依赖
 ------------
 
-``gpio_expander`` 需要在 ``dependencies`` 中声明对应 IO 扩展芯片驱动组件。模板使用 ``espressif/esp_io_expander_generic`` 作为占位，板级配置应替换为与 ``chip`` 和 ``io_expander_factory_entry_t`` 匹配的组件。
+在 ``dependencies`` 中声明与 ``chip`` 和 ``io_expander_factory_entry_t`` 匹配的驱动组件。TCA9554 最小示例使用 ``espressif/esp_io_expander_tca9554``\ 。PI4IOE5V6408 完整示例使用 ``espressif/esp_io_expander_pi4ioe5v6408``\ 。
 
 .. _gpio-expander-peripherals:
 
@@ -149,7 +153,7 @@ I2C IO 扩展完整字段
 - ``esp_boards/esp32_s3_korvo_2_3/board_peripherals.yaml``：I2C 外设配置。
 - ``esp_boards/esp32_s3_korvo_2_3/setup_device.c``：IO 扩展工厂函数。
 - ``esp_boards/esp32_s3_lcd_ev_board/board_devices.yaml``：``gpio_expander`` 与 ``rgb_3wire_spi`` LCD 同板配置。
-- ``m5stack_boards/m5stack_tab5/board_devices.yaml``：两个 ``gpio_expander`` 设备配置。
+- ``m5stack_boards/m5stack_tab5/board_devices.yaml`` 和 ``m5stack_boards/m5stack_tab5/setup_device.c``\ ：PI4IOE5V6408 设备配置和工厂函数实现。
 - ``m5stack_boards/m5stack_cores3/board_devices.yaml``：``gpio_expander`` 配置。
 
 .. _gpio-expander-notes:
@@ -157,8 +161,7 @@ I2C IO 扩展完整字段
 注意事项
 ------------
 
-- 模板中的 ``i2c_addr`` 使用地址列表，初始化会按列表探测并选择可响应的地址。
-- ``output_io_mask``、``output_io_level_mask``、``output_io_mode_mask``、``io_pullup_list`` 和 ``io_pulldown_list`` 需要符合具体芯片能力；不支持的能力不应写入板级配置。
+- 芯片驱动支持输出模式或上下拉设置时，才填写对应的 ``output_io_mode_mask``\ 、\ ``io_pullup_list`` 或 ``io_pulldown_list``\ 。
 - 被其他设备引用的扩展 IO 需要在使用方初始化前可用。
 - 修改 IO 扩展设备或 I2C 外设配置后，需要重新执行 ``idf.py bmgr -b <board>``。
 
@@ -202,6 +205,31 @@ I2C IO 扩展完整字段
 API 参考
 ----------
 
-使用 :cpp:func:`esp_board_manager_get_device_handle` 获取设备句柄，返回类型为 ``esp_io_expander_handle_t``，由 ``espressif/esp_io_expander`` 组件定义。该句柄可直接传入 IO 扩展器组件的 API（读写 IO 电平、配置方向等）。
+调用 :cpp:func:`esp_board_manager_get_device_handle` 时，使用 ``void *`` 变量接收指向 ``dev_gpio_expander_handles_t`` 的指针。调用 IO 扩展器驱动 API 时，传入该结构中类型为 ``esp_io_expander_handle_t`` 的 ``expander_handle`` 成员。
 
-设备配置结构 ``dev_io_expander_config_t`` 及初始化函数见 ``esp_board_manager/devices/dev_gpio_expander/dev_gpio_expander.h``。
+应用从 BMGR 借用这两个句柄，并在开始反初始化前停止使用。如果清理失败，请丢弃两个句柄，重启后再使用扩展器。
+
+名为 ``gpio_expander`` 的设备初始化成功后，调用 ``print_gpio_expander_state()`` 读取并记录引脚状态。
+
+.. code-block:: c
+
+    #include "dev_gpio_expander.h"
+    #include "esp_board_manager.h"
+    #include "esp_io_expander.h"
+
+    esp_err_t print_gpio_expander_state(void)
+    {
+        void *raw = NULL;
+        esp_err_t ret = esp_board_manager_get_device_handle("gpio_expander", &raw);
+        if (ret != ESP_OK) {
+            return ret;
+        }
+
+        const dev_gpio_expander_handles_t *handles = raw;
+        if (handles == NULL || handles->expander_handle == NULL) {
+            return ESP_ERR_INVALID_STATE;
+        }
+        return esp_io_expander_print_state(handles->expander_handle);
+    }
+
+句柄结构 ``dev_gpio_expander_handles_t``\ 、配置结构 ``dev_io_expander_config_t`` 和设备初始化函数在 ``esp_board_manager/devices/dev_gpio_expander/dev_gpio_expander.h`` 中声明。

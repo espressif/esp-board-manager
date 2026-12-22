@@ -31,7 +31,7 @@ A peripheral config override updates the peripheral's effective config. :cpp:fun
 
 Config and ops layers are independent. Setting only ops leaves config on the lower layer; setting only config leaves ops on the lower layer.
 
-While a resource is initializing or remains held, ``override_config`` / ``set_ops`` / ``restore_*`` on that name return ``ESP_ERR_INVALID_STATE``. Before init, repeats on the same layer replace the previous value. Edits are allowed after a normal deinit successfully releases the resource. An init failure with a non-NULL handle blocks edits even when ``ref_count`` is 0; see :ref:`bmgr-init-failure`.
+While a resource is initializing or remains held, ``override_config`` / ``set_ops`` / ``restore_*`` on that name return ``ESP_ERR_INVALID_STATE``. Before init, repeats on the same layer replace the previous value. Edits are allowed after a normal deinit successfully releases the resource. Incomplete init rollback and failed final cleanup block edits even when ``ref_count`` is 0; see :ref:`bmgr-init-failure`.
 
 ``deinit`` releases driver handles but does not clear BOARD or APP overrides. ``restore_config`` / ``restore_ops`` clear the APP layer only. After APP restore, config falls back to a BOARD config override; if none exists, BMGR reads the current descriptor configuration. The descriptor may have been replaced by revision apply or changed by C code. If it has not been modified, its config is the YAML-generated default. Restoring APP overrides does not undo a revision apply or descriptor edits. Ops fall back to BOARD ops, or to the matching type/role operations when no BOARD ops exists. The hook must deinitialize temporary hardware itself. If prepare fails without retained resources, BMGR clears the BOARD overrides installed by the hook. If resources remain, BMGR keeps the current config and rejects subsequent normal runtime operations; see :ref:`bmgr-prepare-failure`.
 
@@ -49,7 +49,9 @@ Manual Device Power Control
 
 Related API: :cpp:func:`esp_board_device_power_ctrl`.
 
-This applies when a device has an independent power-on or power-off action and the application needs to explicitly control it outside the automatic BMGR flow. The API locates the controlling device based on ``power_ctrl_device`` in the device description, then calls the power-control extension function corresponding to that ``sub_type``. Whether and how control is possible depends on the specific power control device implementation. Currently, only the GPIO sub-type is supported for power control devices. For more complex power control devices such as I/O expander chips or power management ICs, you can declare a dependency using ``depends_on`` to ensure the required power management device is initialized before this device.
+Use :cpp:func:`esp_board_device_power_ctrl` to switch the GPIO or custom controller named by ``power_ctrl_device``. The call leaves the consumer's reference count unchanged. After a successful power-off, the next init of that device requests power again unless the application has already restored it.
+
+Switching off a shared rail can interrupt other devices. For example, the ESP-Mosaico v1.2 display and touch controller share a supply. Coordinate an explicit power-off with all users of that supply.
 
 Device Callback Registration
 -----------------------------

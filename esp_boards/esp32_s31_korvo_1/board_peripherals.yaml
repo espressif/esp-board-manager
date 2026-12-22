@@ -39,6 +39,7 @@ peripherals:
       ws_width: 16
       total_slot: 2
       slot_mask: I2S_TDM_SLOT0 | I2S_TDM_SLOT1
+      clk_src: I2S_CLK_SRC_APLL
       pins:
         mclk: -1
         bclk: 3
@@ -65,14 +66,17 @@ peripherals:
       mode: GPIO_MODE_OUTPUT
       default_level: 0
 
-  # SD card power/control. S31 BSP drives GPIO39 low to enable the SD path.
+  # The external pull-down on GPIO39 (SD_EN, active-low) powers the SD card
+  # by default, matching esp-bsp. With default_level: 1, periph_gpio_init cut
+  # power for ~25-40 ms before sdcard_power_ctrl drove active_level: 0.
+  # The brownout caused sdmmc_init_sd_scr to fail with ESP_ERR_TIMEOUT.
   - name: gpio_sd_power
     type: gpio
     role: io
     config:
       pin: 39
       mode: GPIO_MODE_OUTPUT
-      default_level: 1
+      default_level: 0
 
   # Camera XCLK. Keep a 20 MHz clock on GPIO55 before DVP initialization.
   - name: ledc_camera_xclk

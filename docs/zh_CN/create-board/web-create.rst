@@ -17,7 +17,7 @@ ESP Board Manager 网页配置工具在浏览器中创建开发板配置、导�
 打开网页
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-在浏览器中访问 https://board-manager.espressif.com/ ，进入主配置页。
+在浏览器中访问 https://board-manager.espressif.com/zh-hans/configurator ，进入主配置页。
 
 填写基础信息
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

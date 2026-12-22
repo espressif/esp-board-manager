@@ -260,6 +260,41 @@ esp_err_t esp_board_runtime_set_bound_deinit(const char *name, void *deinit_fn);
  */
 void *esp_board_runtime_get_bound_deinit(const char *name);
 
+/* Both failures are terminal. Only a failed driver may still need all its dependencies. */
+typedef enum {
+    ESP_BOARD_CLEANUP_OK = 0,
+    ESP_BOARD_DRIVER_CLEANUP_FAILED,
+    ESP_BOARD_DEPENDENCY_CLEANUP_FAILED,
+} esp_board_cleanup_failure_t;
+
+void esp_board_runtime_mark_failed(const char *name, esp_board_cleanup_failure_t failure);
+esp_board_cleanup_failure_t esp_board_runtime_get_failure(const char *name);
+bool esp_board_runtime_has_cleanup_failure(void);
+
+/** Power controller reference and last successful request for one consumer instance. */
+typedef enum {
+    ESP_BOARD_POWER_UNBOUND = 0,  /*!< No controller reference acquired */
+    ESP_BOARD_POWER_OFF,          /*!< Reference held, power-on required */
+    ESP_BOARD_POWER_ON,           /*!< Reference held, power-on succeeded */
+} esp_board_runtime_power_state_t;
+
+#if CONFIG_ESP_BOARD_DEV_POWER_CTRL_SUPPORT
+esp_board_runtime_power_state_t esp_board_runtime_get_power_state(const char *name);
+void esp_board_runtime_set_power_state(const char *name, esp_board_runtime_power_state_t state);
+#else
+static inline esp_board_runtime_power_state_t esp_board_runtime_get_power_state(const char *name)
+{
+    (void)name;
+    return ESP_BOARD_POWER_UNBOUND;
+}
+
+static inline void esp_board_runtime_set_power_state(const char *name, esp_board_runtime_power_state_t state)
+{
+    (void)name;
+    (void)state;
+}
+#endif  /* CONFIG_ESP_BOARD_DEV_POWER_CTRL_SUPPORT */
+
 /**
  * @brief  Test-only: clear sidecars and return prepare state to UNPREPARED
  *

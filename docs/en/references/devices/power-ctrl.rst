@@ -73,8 +73,12 @@ See complete fields: :ref:`power-ctrl-gpio-full`.
 
 In ``gpio`` mode, initialization references the ``gpio`` peripheral from the configuration and saves the peripheral handle. When a power-on request is received, the GPIO is set to ``active_level``; when a power-off request is received, it is set to the opposite level. The ``power_ctrl`` device itself only defines the power control resource; devices that need to be controlled reference this device name via the ``power_ctrl_device`` field, for example in board configurations for ``audio_codec``, ``fs_fat``, or ``display_lcd``.
 
+.. _power-ctrl-custom:
+
 Custom Power Control
 ^^^^^^^^^^^^^^^^^^^^
+
+See complete fields: :ref:`power-ctrl-custom-full`.
 
 Use ``custom`` when a board needs a PMIC, IO expander, several rails, or an ordered power sequence. Register operations under the same name as the ``power_ctrl`` device. ``init`` and ``deinit`` are optional; ``set_power`` is required. The framework retains configured ``peripherals`` before ``init`` and releases them after ``deinit``. Use ``depends_on`` for other device dependencies, such as a separately modelled PMIC device.
 
@@ -147,6 +151,8 @@ GPIO Power Control All Fields
       peripherals:
         - gpio_name: gpio             # [TO_BE_CONFIRMED] GPIO peripheral name (must reference a GPIO peripheral)
           active_level: 1             # [TO_BE_CONFIRMED] Active level (0-low, 1-high) when power is on
+
+.. _power-ctrl-custom-full:
 
 Custom Power Control All Fields
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

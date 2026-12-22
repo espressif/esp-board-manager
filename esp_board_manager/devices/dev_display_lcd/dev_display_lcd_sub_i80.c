@@ -77,23 +77,28 @@ int dev_display_lcd_sub_i80_deinit_with_config(void *device_handle, const dev_di
     dev_display_lcd_i80_handles_t *i80_handles = (dev_display_lcd_i80_handles_t *)device_handle;
     dev_display_lcd_handles_t *lcd_handles = &i80_handles->base;
 
+    esp_err_t ret = ESP_OK;
+    esp_err_t err;
     if (lcd_handles->panel_handle) {
-        esp_lcd_panel_del(lcd_handles->panel_handle);
+        err = esp_lcd_panel_del(lcd_handles->panel_handle);
+        ret = ret != ESP_OK ? ret : err;
         lcd_handles->panel_handle = NULL;
     }
 
     if (lcd_handles->io_handle) {
-        esp_lcd_panel_io_del(lcd_handles->io_handle);
+        err = esp_lcd_panel_io_del(lcd_handles->io_handle);
+        ret = ret != ESP_OK ? ret : err;
         lcd_handles->io_handle = NULL;
     }
 
     if (i80_handles->bus_handle) {
-        esp_lcd_del_i80_bus(i80_handles->bus_handle);
+        err = esp_lcd_del_i80_bus(i80_handles->bus_handle);
+        ret = ret != ESP_OK ? ret : err;
         i80_handles->bus_handle = NULL;
     }
 
     free(device_handle);
-    return 0;
+    return ret;
 }
 
 ESP_BOARD_SUBTYPE_ENTRY_IMPLEMENT(display_lcd, i80, dev_display_lcd_sub_i80_init, dev_display_lcd_sub_i80_deinit);

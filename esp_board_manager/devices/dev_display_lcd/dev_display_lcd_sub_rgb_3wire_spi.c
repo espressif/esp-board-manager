@@ -16,7 +16,7 @@
 #include "esp_lcd_panel_io_additions.h"
 #include "esp_lcd_panel_ops.h"
 #ifdef CONFIG_ESP_BOARD_DEV_GPIO_EXPANDER_SUPPORT
-#include "esp_io_expander.h"
+#include "dev_gpio_expander.h"
 #endif  /* CONFIG_ESP_BOARD_DEV_GPIO_EXPANDER_SUPPORT */
 #include "dev_display_lcd.h"
 
@@ -88,7 +88,12 @@ int dev_display_lcd_sub_rgb_3wire_spi_init(void *cfg, int cfg_size, void **devic
             ESP_LOGE(TAG, "Failed to get IO expander device handle '%s': %s", io_expander_name, esp_err_to_name(dev_ret));
             goto cleanup_io_expander;
         }
-        io_config.line_config.io_expander = *(esp_io_expander_handle_t *)io_expander_dev;
+        const dev_gpio_expander_handles_t *handles = io_expander_dev;
+        if (!handles->expander_handle) {
+            ESP_LOGE(TAG, "IO expander '%s' has no active driver", io_expander_name);
+            goto cleanup_io_expander;
+        }
+        io_config.line_config.io_expander = handles->expander_handle;
 #endif  /* CONFIG_ESP_BOARD_DEV_GPIO_EXPANDER_SUPPORT */
     }
 
@@ -163,13 +168,17 @@ int dev_display_lcd_sub_rgb_3wire_spi_deinit_with_config(void *device_handle, co
 
     dev_display_lcd_handles_t *lcd_handles = (dev_display_lcd_handles_t *)device_handle;
 
+    esp_err_t ret = cfg ? ESP_OK : ESP_FAIL;
+    esp_err_t err;
     if (lcd_handles->panel_handle) {
-        esp_lcd_panel_del(lcd_handles->panel_handle);
+        err = esp_lcd_panel_del(lcd_handles->panel_handle);
+        ret = ret != ESP_OK ? ret : err;
         lcd_handles->panel_handle = NULL;
     }
 
     if (lcd_handles->io_handle) {
-        esp_lcd_panel_io_del(lcd_handles->io_handle);
+        err = esp_lcd_panel_io_del(lcd_handles->io_handle);
+        ret = ret != ESP_OK ? ret : err;
         lcd_handles->io_handle = NULL;
     }
 
@@ -179,16 +188,18 @@ int dev_display_lcd_sub_rgb_3wire_spi_deinit_with_config(void *device_handle, co
                                                                            lcd_handles->rgb_user_fbs);
         if (release_ret != 0) {
             ESP_LOGW(TAG, "Failed to release RGB user frame buffers: %d", release_ret);
+            ret = ret != ESP_OK ? ret : release_ret;
         }
     }
 #endif  /* ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0) */
 
     if (cfg && cfg->sub_cfg.rgb_3wire_spi.io_expander_name && strlen(cfg->sub_cfg.rgb_3wire_spi.io_expander_name) > 0) {
-        esp_board_device_deinit(cfg->sub_cfg.rgb_3wire_spi.io_expander_name);
+        err = esp_board_device_deinit(cfg->sub_cfg.rgb_3wire_spi.io_expander_name);
+        ret = ret != ESP_OK ? ret : err;
     }
 
     free(device_handle);
-    return cfg ? 0 : -1;
+    return ret;
 }
 
 int dev_display_lcd_sub_rgb_3wire_spi_deinit(void *device_handle)

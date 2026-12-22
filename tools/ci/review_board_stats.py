@@ -7,6 +7,7 @@ from copy import deepcopy
 from hashlib import sha256
 import json
 from pathlib import PurePosixPath
+import re
 import unicodedata
 
 
@@ -37,6 +38,8 @@ def _model(value):
 
 def _names(definition, origins):
     names = set()
+    chip = _normalize(definition.get('chip'))
+    chip_names = {chip} if chip else set()
     board = _model(definition.get('board'))
     if board and board != 'bmgr':
         names.add(board)
@@ -47,10 +50,13 @@ def _names(definition, origins):
             names.add(_model(name))
         info = origin.get('info')
         if isinstance(info, dict):
+            if chip:
+                chip_names.add(_normalize(info.get('manufacturer')) + chip)
             name = _model(info.get('board'))
             if name and name != 'bmgr':
                 names.add(name)
-    return names
+    # A directory named esp32_s3, esp32_s3_board, or espressif_esp32_s3 only identifies the SoC.
+    return {name for name in names if re.sub(r'boards?$', '', name) not in chip_names}
 
 
 def _alias_rules(lineages):
@@ -120,6 +126,14 @@ def _candidate_id(pack, definition):
     identity.append(definition.get('chip', '').strip().casefold())
     encoded = json.dumps(identity, ensure_ascii=True, separators=(',', ':')).encode('utf-8')
     return 'outside-' + sha256(encoded).hexdigest()[:16]
+
+
+def board_candidate(pack, definition):
+    primary = _primary(pack, definition)
+    return {'id': _candidate_id(pack, definition), 'board': _display_board(definition, primary),
+            'chip': definition['chip'], 'primary': deepcopy(primary),
+            'lineage': deepcopy(definition.get('lineage')), 'origins': deepcopy(definition['origins']),
+            'listed': bool(pack.get('listed')), 'known_matches': []}
 
 
 def review_outside_boards(boards, lineages=(), reviewed_matches=()):
@@ -210,14 +224,10 @@ def review_outside_boards(boards, lineages=(), reviewed_matches=()):
             for match in sorted(matches.values(), key=lambda item: (item['board'], item['chip'], item['url'])):
                 public_matches.append({key: match[key] for key in ('board', 'chip', 'url')})
                 public_matches[-1]['reason'] = '; '.join(match['reasons'])
-            primary = _primary(pack, definition)
-            candidates.append({'id': _candidate_id(pack, definition), 'board': _display_board(definition, primary),
-                               'chip': definition['chip'], 'primary': deepcopy(primary),
-                               'lineage': deepcopy(definition.get('lineage')),
-                               'origins': deepcopy(origins),
-                               'status': 'possible_known_model' if public_matches else 'no_known_match',
-                               'known_matches': public_matches, 'note': '; '.join(dict.fromkeys(notes)),
-                               'evidence': evidence})
+            candidate = board_candidate(pack, definition)
+            candidate.update(status='possible_known_model' if public_matches else 'no_known_match',
+                             known_matches=public_matches, note='; '.join(dict.fromkeys(notes)), evidence=evidence)
+            candidates.append(candidate)
     candidates.sort(key=lambda item: (item['primary'].get('repository', '').casefold(),
                                       item['primary'].get('path', ''), item['chip'], item['id']))
     merged.sort(key=lambda item: (_source(item['origin']), item['board'], item['chip']))

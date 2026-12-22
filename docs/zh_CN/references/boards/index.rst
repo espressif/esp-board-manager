@@ -129,7 +129,7 @@
      - 面向 Wi-Fi Mesh 和环境感知应用的开发套件。
    * - :doc:`ESP32-P4X-C5-Function-EV-Board <esp32_p4x_c5_function_ev>`
      - ESP32-P4 与 ESP32-C5、显示、触摸、音频、摄像头、GPIO Boot 按键
-     - 用于多芯片协同多媒体应用评估的开发板。
+     - 面向多芯片协同多媒体应用评估的开发板（ESP32-P4 芯片版本 v3.1 及以上）。
    * - :doc:`ESP32-PICO-DevKitM-2 <esp32_pico_devkitm_2>`
      - ESP32-PICO-MINI-02、USB-UART、GPIO 引脚
      - 基于 ESP32-PICO 系列模组的紧凑型开发板。

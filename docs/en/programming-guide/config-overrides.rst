@@ -115,7 +115,7 @@ Before initializing a device or peripheral, an application can change its config
 * Initialization and deinitialization functions: ``esp_board_device_set_ops`` and ``esp_board_periph_set_ops``.
 * Restore configuration or functions: the corresponding ``restore_config`` and ``restore_ops`` APIs.
 
-Modification and restore operations return ``ESP_ERR_INVALID_STATE`` while a resource is initializing or remains unreleased. Init can be retried after an init failure if resources have been released. Init failure with a non-NULL handle blocks subsequent init/deinit for that resource. A normal deinit failure after successful initialization can be retried. See :ref:`bmgr-init-failure` for the scenarios.
+Modification and restore operations return ``ESP_ERR_INVALID_STATE`` while a resource is initializing or remains unreleased. Init can be retried after an init failure if resources have been released. Incomplete init rollback and failed final cleanup block subsequent init and deinit for the resource until restart. See :ref:`bmgr-init-failure` for the scenarios.
 
 ``override_config`` copies the configuration structure but does not copy data referenced by its pointer fields. This data must remain valid while the override is active. See :doc:`/programming-guide/advanced-runtime` for complete API rules.
 

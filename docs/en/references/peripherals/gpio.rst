@@ -12,6 +12,8 @@ The ``gpio`` peripheral describes the direction, pull resistors, interrupt type,
 
 ``gpio`` is commonly used for board-level signals such as amplifier enable, LCD and SD card power control, backlight control, mute control, and button input. GPIOs that need to be managed by a device should be written as peripheral entries and then referenced by devices such as ``gpio_ctrl``, ``button``, or ``audio_codec``.
 
+For native outputs, ``default_level`` applies only during initialization. When the last reference is released, the GPIO peripheral keeps the current direction, output level and pull settings. On ESP-IDF 6.1 and later, it also clears the pin reservation acquired during initialization. For example, an audio device that needs to turn off its amplifier should drive the enable pin inactive before releasing its reference. Another driver can reconfigure the pin after taking it over.
+
 .. _gpio-working-modes:
 
 Supported Operating Modes

@@ -347,6 +347,48 @@ PARLIO（``sub_type: parlio``）
 完整字段
 ------------
 
+显示方向与画面偏移
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+部分面板的可见区域只占控制器显存的一部分。此时，在 ``display_lcd`` 的 ``config`` 中指定可见区域左上角的像素偏移。下例中，交换坐标轴后，可见区域的起点为第 40 列、第 52 行（从 0 开始计数）。
+
+.. code-block:: yaml
+
+    config:
+      swap_xy: true
+      mirror_x: false
+      mirror_y: true
+      x_gap: 40
+      y_gap: 52
+
+所有 LCD 子类型均支持这些配置字段。BMGR 先请求面板驱动执行镜像和坐标轴交换，再按配置直接调用 ``esp_lcd_panel_set_gap()``\ 。请按最终显示方向填写 ``x_gap`` 和 ``y_gap``\ ，BMGR 不会再次交换这两个值。偏移不改变分辨率，应用绘制时无需再加偏移。
+
+三个方向选项默认为 ``false``\ 。两个偏移量均为 0 至 65535 的整数，单位为像素，默认值为 0。两者均为 0 时，BMGR 跳过偏移设置，保留面板工厂函数已有的配置。若驱动不支持请求的操作或操作失败，BMGR 会记录警告并继续初始化。
+
+DSI 面板同样使用这些方向选项。具体支持的操作取决于面板驱动。液晶屏和触摸设备的方向需分别配置。
+
+.. _display-lcd-area-config:
+
+刷新区域与 TE
+^^^^^^^^^^^^^^^^^^
+
+所有 LCD 子类型均可在 ``board_devices.yaml`` 的 ``config`` 中使用以下可选字段。示例中的值为默认值。
+
+.. code-block:: yaml
+
+    config:
+      area_align_x: 1  # X 轴起点和宽度的对齐粒度，单位为像素
+      area_align_y: 1  # Y 轴起点和高度的对齐粒度，单位为像素
+      te_gpio_num: -1  # [IO] 连接面板防撕裂（TE）输出信号的 GPIO
+
+对齐粒度必须为正整数，并能整除对应轴的面板分辨率。粒度为 ``1`` 时，该轴允许任意整数像素的起点和尺寸。
+
+将 ``te_gpio_num`` 设为 ``-1`` 表示未声明接线，其余值须为目标 SoC 支持的输入 GPIO 编号。GPIO 0 可在支持其作为输入的目标上使用。
+
+通过 :cpp:func:`esp_board_manager_get_device_config` 可从 ``dev_display_lcd_config_t`` 读取这些同名字段。绘制局部更新区域前，先按配置对齐区域。若要用 TE 信号同步传输，应用还需确保面板已启用 TE 输出，配置 GPIO 输入，并根据该信号安排传输。
+
+旧板卡配置可省略这些字段，生成时使用默认值。旧版生成器会忽略这些字段。升级 BMGR 后，运行 ``idf.py bmgr -b <board>`` 重新生成板级配置，再重新编译。
+
 .. _display-lcd-dsi-full:
 
 DSI 完整字段
@@ -366,6 +408,11 @@ DSI 完整字段
       dependencies:
         espressif/esp_lcd_generic: "*"  # [TO_BE_CONFIRMED] Component dependency for the LCD chip
       config:
+        swap_xy: false
+        mirror_x: false
+        mirror_y: false
+        x_gap: 0
+        y_gap: 0
         invert_color: false  # Invert color flag (default: false)
         need_reset: true                          # Whether to reset the LCD panel during initialization (default: true)
         reset_gpio_num: 27                        # [IO] GPIO pin for reset signal (use -1 if RST not from SoC)
@@ -377,7 +424,7 @@ DSI 完整字段
         # Valid values:
         # - LCD_RGB_DATA_ENDIAN_BIG
         # - LCD_RGB_DATA_ENDIAN_LITTLE
-        bits_per_pixel: 24                        # [TO_BE_CONFIRMED] Bits per pixel (24bpp, RGB888)
+        bits_per_pixel: 16                        # [TO_BE_CONFIRMED] Bits per pixel (default: derived from dpi_config color format, 16 for RGB565)
         reset_active_high: 0                      # Reset pin active level (0 = active low)
 
         # DBI interface configuration (command/parameter transfer)
@@ -1000,47 +1047,14 @@ QSPI/SPI 部分刷新窗口对齐
 原因
 ~~~~~~
 
-部分 SPI/QSPI LCD 控制器（例如 CO5300）要求显存（GRAM）部分刷新窗口的起始坐标和尺寸按 2 像素或 4 像素边界对齐。窗口由列地址命令 ``0x2A``\ （CASET）和行地址命令 ``0x2B``\ （RASET）设置。起始坐标为 ``x1``\ 、\ ``y1``\ ，尺寸为 ``width``\ 、\ ``height``\ 。
-
-未对齐的脏区经 DMA 下发时，控制器按对齐后的列宽换行，每行实际收到的像素更少。相邻扫描行相对上一行偏移 1 到 3 个像素。全屏或整行刷新时，每行像素数与列窗口宽度一致，画面保持对齐。错位发生在控制器写入显存的过程中。软件侧阴影帧缓冲仍按逻辑坐标保存像素，截图看不到该错位。
+部分 SPI/QSPI LCD 控制器要求显存的局部写入窗口按指定粒度对齐起点和尺寸。列地址命令 ``0x2A``\ （CASET）和行地址命令 ``0x2B``\ （RASET）设置写入窗口，两个轴的对齐粒度可以不同。如果窗口宽度与每行收到的像素数不一致，物理屏上的像素会逐行偏移。软件侧阴影帧缓冲仍按逻辑坐标保存像素。
 
 处理方法
 ~~~~~~~~~~~~
 
-在上层图形库注册区域对齐回调，将刷新区域扩大到对齐边界后再下发。可调用 ``esp_lv_adapter_set_area_rounder_cb``\ ，或在 LVGL 的 ``LV_EVENT_INVALIDATE_AREA`` 回调中修改失效区域。将 ``x1``\ 、\ ``y1`` 向下对齐到 4 的倍数，将 ``x2``\ 、\ ``y2`` 向上扩展到 ``4 * k - 1``\ ，并限制在 ``[0, lcd_width - 1]`` 与 ``[0, lcd_height - 1]``\ 。\ ``lcd_width`` 与 ``lcd_height`` 为面板分辨率，单位为像素。
+按面板要求设置 ``area_align_x`` 和 ``area_align_y``\ 。图形库绘制像素前，按配置将待刷新区域扩大到对齐边界。字段约束见 :ref:`display-lcd-area-config`\ ，LVGL 实现见 ``esp_board_manager/examples/display_lvgl``\ 。
 
-下面的回调签名对应 ``esp_lv_adapter_set_area_rounder_cb``\ 。使用 ``LV_EVENT_INVALIDATE_AREA`` 时，通过 ``lv_event_get_param()`` 取得 ``lv_area_t``\ ，再执行相同的对齐。示例按 4 像素对齐。控制器只要求 2 像素对齐时，将 ``~3`` 和 ``| 3`` 改为 ``~1`` 和 ``| 1``\ 。
-
-.. code-block:: c
-
-   /* lcd_width and lcd_height are the panel resolution in pixels. */
-   static int32_t clamp_axis(int32_t value, int32_t max_value)
-   {
-       if (value < 0) {
-           return 0;
-       }
-       if (value > max_value) {
-           return max_value;
-       }
-       return value;
-   }
-
-   static void round_area_4px(lv_area_t *area, void *user_data)
-   {
-       (void)user_data;
-       const int32_t max_x = lcd_width - 1;
-       const int32_t max_y = lcd_height - 1;
-
-       area->x1 = clamp_axis(area->x1, max_x) & ~3;
-       area->y1 = clamp_axis(area->y1, max_y) & ~3;
-
-       int32_t x2 = clamp_axis(area->x2, max_x) | 3;
-       int32_t y2 = clamp_axis(area->y2, max_y) | 3;
-       area->x2 = x2 > max_x ? max_x : x2;
-       area->y2 = y2 > max_y ? max_y : y2;
-   }
-
-   ESP_ERROR_CHECK(esp_lv_adapter_set_area_rounder_cb(disp, round_area_4px, NULL));
+例如，ESP-Mosaico 的 CO5300 面板配置为横向 4 像素、纵向 2 像素对齐。LVGL 的区域包含两个端点，因此从 (5, 3) 到 (10, 8) 的区域应扩展到 (4, 2) 至 (11, 9)。使用 ``esp_lvgl_adapter`` 时，通过 ``esp_lv_adapter_set_area_rounder_cb`` 注册回调。使用 ``esp_lvgl_port`` 时，设置 ``lvgl_port_display_cfg_t.rounder_cb``\ 。
 
 .. _display-lcd-api:
 

@@ -1765,6 +1765,44 @@ def test_display_lcd_rgb_frame_format_uses_version_specific_raw_fields(
     assert result['struct_init']['frame_format'] == expected
 
 
+def test_display_lcd_rgb_3wire_spi_top_level_bpp_prefers_framebuffer_over_panel_config(bmgr_root, monkeypatch):
+    sys.path.insert(0, str(bmgr_root))
+    from devices.dev_display_lcd import dev_display_lcd as mod
+
+    monkeypatch.setattr(mod, 'get_idf_version', lambda: (6, 0, 0))
+
+    explicit = mod.parse(
+        'display_lcd',
+        {
+            'name': 'display_lcd',
+            'type': 'display_lcd',
+            'sub_type': 'rgb_3wire_spi',
+            'config': {
+                'bits_per_pixel': 16,
+                'lcd_panel_config': {'bits_per_pixel': 18},
+                'rgb_panel_config': {'in_color_format': 'LCD_COLOR_FMT_RGB565'},
+            },
+        },
+    )
+    assert explicit['struct_init']['bits_per_pixel'] == 16
+    assert explicit['struct_init']['sub_cfg']['rgb_3wire_spi']['panel_config']['bits_per_pixel'] == 18
+
+    derived = mod.parse(
+        'display_lcd',
+        {
+            'name': 'display_lcd',
+            'type': 'display_lcd',
+            'sub_type': 'rgb_3wire_spi',
+            'config': {
+                'lcd_panel_config': {'bits_per_pixel': 18},
+                'rgb_panel_config': {'in_color_format': 'LCD_COLOR_FMT_RGB888'},
+            },
+        },
+    )
+    assert derived['struct_init']['bits_per_pixel'] == 24
+    assert derived['struct_init']['sub_cfg']['rgb_3wire_spi']['panel_config']['bits_per_pixel'] == 18
+
+
 def test_display_lcd_dsi_frame_format_warns_on_conflicting_override(bmgr_root, caplog):
     sys.path.insert(0, str(bmgr_root))
     from devices.dev_display_lcd import dev_display_lcd as mod
@@ -1856,6 +1894,47 @@ def test_display_lcd_dsi_legacy_pixel_format_populates_effective_idf5_formats(
     assert dpi_config['in_color_format'] == 'LCD_COLOR_FMT_RGB888'
     assert dpi_config['out_color_format'] == 'LCD_COLOR_FMT_RGB888'
     assert result['struct_init']['frame_format'] == 'DEV_DISPLAY_LCD_FRAME_FORMAT_RGB888'
+
+
+@pytest.mark.parametrize(
+    'config_extra, dpi_config, expected_bpp',
+    [
+        ({}, {}, 16),
+        ({}, {'in_color_format': 'LCD_COLOR_FMT_RGB888'}, 24),
+        (
+            {},
+            {
+                'in_color_format': 'LCD_COLOR_FMT_RGB565',
+                'out_color_format': 'LCD_COLOR_FMT_RGB888',
+            },
+            24,
+        ),
+        ({}, {'pixel_format': 'LCD_COLOR_PIXEL_FORMAT_RGB666'}, 18),
+        ({'bits_per_pixel': 24}, {'in_color_format': 'LCD_COLOR_FMT_RGB565'}, 24),
+    ],
+)
+def test_display_lcd_dsi_bits_per_pixel_defaults_from_dpi_color_format(
+        bmgr_root, config_extra, dpi_config, expected_bpp):
+    sys.path.insert(0, str(bmgr_root))
+    from devices.dev_display_lcd import dev_display_lcd as mod
+
+    config = {
+        'dbi_config': {},
+        'dpi_config': dpi_config,
+        **config_extra,
+    }
+    result = mod.parse(
+        'display_lcd',
+        {
+            'name': 'display_lcd',
+            'type': 'display_lcd',
+            'sub_type': 'dsi',
+            'config': config,
+            'peripherals': [{'dsi_name': 'dsi_panel'}, {'ldo_name': 'ldo_panel'}],
+        },
+    )
+
+    assert result['struct_init']['bits_per_pixel'] == expected_bpp
 
 
 def test_display_lcd_i80_frame_format_applies_swap_color_bytes(bmgr_root):

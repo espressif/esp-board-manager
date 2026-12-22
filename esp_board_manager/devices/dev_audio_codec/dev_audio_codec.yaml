@@ -1,6 +1,6 @@
 # Example board_devices.yaml configuration for Audio Codec device
 # This shows how to integrate the Audio Codec device into a board configuration
-# All values shown are the actual default values from the device parser
+# The first entry shows the parser defaults. The capture examples below use illustrative board values.
 
 # Codec_dev 2.0 initialization configuration (single-direction logical device)
 - name: audio_codec          # The name of the device, must be unique
@@ -20,7 +20,7 @@
     # Direct mapping to audio_codec_cfg_t.adc_cfg.
     adc_cfg:
       digital_mic: false
-      # ADC channel logical labels (supports the following only), comma separated string, MSB to LSB:
+      # ADC channel logical labels, as a list or comma-separated string:
       # - FC: Front Center
       # - RE: Reference
       # - FL/FR: Front Left/Right
@@ -29,6 +29,10 @@
       # - NA: Not Available/Not Enable
       # Labels are in codec_dev 2.0 channel order, from LSB to MSB.
       label: []
+
+    # Optional microphone positions for capture. Omit or use [] when unknown.
+    # adc_label_id is the 1-based position in adc_cfg.label. Coordinates x, y, z are in meters.
+    mic_coord: []
 
     # Direct mapping to audio_codec_cfg_t.dac_cfg. Configure only when the codec supports it.
     dac_cfg:

@@ -252,7 +252,7 @@ Two workarounds when you know the project actually depends on `esp_board_manager
 
    `ESP_BMGR_BOOTSTRAP_TARGET` works the same way if you prefer a name that is scoped to the assist only.
 
-If the project declares `espressif/esp_board_manager` **directly** in `main/idf_component.yml`, the assist uses a minimal-manifest download path that only fetches bmgr; that path is target-agnostic and is not affected by this issue.
+If the project declares `espressif/esp_board_manager` **directly**, assist limits the bootstrap solve to BMGR and board dependencies from the main component manifest. The solve honors board dependency conditions and resolves local `override_path` and `path` relative to the main manifest. It uses a temporary lock file for this first download.
 
 当项目是**间接依赖** `esp_board_manager`（即 `main/idf_component.yml` 没有直接声明 `espressif/esp_board_manager`，而是通过某个上游包把 bmgr 传进来）时，assist 需要先把整个项目依赖图解出来，才能识别出 `esp_board_manager`。这一步解析受 `IDF_TARGET` 影响。
 
@@ -271,7 +271,7 @@ If the project declares `espressif/esp_board_manager` **directly** in `main/idf_
 
    也可以用 assist 专用的 `ESP_BMGR_BOOTSTRAP_TARGET`，作用一致，但仅对 assist 生效。
 
-如果项目在 `main/idf_component.yml` 里**直接声明了** `espressif/esp_board_manager`，assist 会走"只含 bmgr 一条的临时 manifest"的最小化下载路径，该路径对 target 不敏感，不会踩到这个问题。
+如果项目**直接声明了** `espressif/esp_board_manager`，assist 首次下载时只解析 BMGR 和 main 组件 manifest 中的板卡依赖。组件管理器按声明的条件选择板卡依赖，本地 `override_path` 和 `path` 以 main manifest 所在目录为基准解析。这次下载使用临时锁文件。
 
 ### Options not recognized after switching IDF versions / 切换 IDF 版本后选项不识别
 

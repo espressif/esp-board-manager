@@ -87,11 +87,11 @@ def _lineage(origin, chip, rules):
     return None, None
 
 
-def consolidate_board_sources(boards, lineages):
+def consolidate_board_sources(boards, lineages, *, source_models=None):
     """Merge inherited board identities without counting historical tree variants.
 
-    Exact directory copies still merge across families. Every origin retains its
-    own tree SHA; an upstream identity merge does not imply identical contents.
+    Exact copies merge across families unless the inventory distinguishes their
+    sources. Every origin retains its own tree SHA.
     The function can also reprocess older tree-only snapshots without network I/O.
     """
     families = set()
@@ -145,7 +145,10 @@ def consolidate_board_sources(boards, lineages):
         if lineage and len(lineage) == 4 and lineage not in sources:
             raise BoardDiscoveryError('Reviewed board alias target is missing or has a different chip: ' + lineage[1] + '/' + lineage[2])
         source = ('source', node['origin']['repository'].lower(), node['origin']['path'], node['chip'].casefold())
-        for lookup, key in ((trees, node['origin']['tree_sha']), (identities, source), (identities, lineage)):
+        tree = node['origin']['tree_sha']
+        if source_models:
+            tree = (tree, source_models.get(source))
+        for lookup, key in ((trees, tree), (identities, source), (identities, lineage)):
             if key is None:
                 continue
             if key in lookup:

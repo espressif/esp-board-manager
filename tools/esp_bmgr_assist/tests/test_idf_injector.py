@@ -156,6 +156,7 @@ class InjectorTests(unittest.TestCase):
         self.assertIn('--skip-sdkconfig-check', names)
         self.assertIn('-w', names)
         self.assertIn('--writable', names)
+        self.assertIn('--gen-defines', names)
         self.assertIn('--skip-soc-capability-check', names)
         self.assertNotIn('-o', names)
         self.assertNotIn('--override', names)
@@ -869,6 +870,72 @@ class InjectorTests(unittest.TestCase):
             mocked_discovery.assert_not_called()
             mocked_reexec.assert_called_once_with(context)
             self.assertTrue(_actions_path_contains(managed_dir))
+
+    def test_direct_path_keeps_main_board_dependencies_for_a_local_component_declaration(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_path = Path(temp_dir)
+            _create_project(project_path)
+            _write(
+                project_path / 'components' / 'uses_bmgr' / 'idf_component.yml',
+                'dependencies:\n  espressif/esp_board_manager: "^0.5.7"\n',
+            )
+            manifest_path = project_path / 'main' / 'idf_component.yaml'
+            _write(
+                manifest_path,
+                'dependencies:\n'
+                '  espressif/esp_boards:\n'
+                '    override_path: ../local/esp_boards\n'
+                '    path: ../fallback/esp_boards\n'
+                '    require: private\n'
+                '    matches:\n'
+                '      - if: target == esp32s3\n'
+                '        version: "~0.7.3"\n'
+                '    rules:\n'
+                '      - if: idf_version >=5.4.0\n'
+                '  vendor/custom_boards_preview:\n'
+                '    path: "${BMGR_TEST_BOARDS}"\n'
+                '  vendor/custom_board:\n'
+                '    git: https://example.com/boards.git\n'
+                '    path: components/custom_board\n'
+                '  vendor/registry_boards: "^1.2.0"\n'
+                '  vendor/sensor_tools:\n'
+                '    override_path: ../sensor_tools\n',
+            )
+            manifest_before = manifest_path.read_bytes()
+            preview_boards = project_path / 'preview'
+            captured = {}
+
+            def fake_download(req, lock, dest):
+                temp_manifest = Path(req[0].path)
+                captured.update(idf_injector.yaml.safe_load(temp_manifest.read_text(encoding='utf-8')))
+                _create_bmgr_component(Path(dest) / 'espressif__esp_board_manager')
+
+            context = idf_injector.CliContext(True, project_path, True, ('idf.py', 'gen-bmgr-config'))
+            with mock.patch.dict(sys.modules, _stub_idf_component_manager_modules(fake_download)):
+                with mock.patch.dict(os.environ, {'BMGR_TEST_BOARDS': str(preview_boards.resolve())}):
+                    with mock.patch.object(idf_injector, '_reexec_after_bootstrap'):
+                        idf_injector._bootstrap_for_context(context)
+
+            self.assertEqual(
+                captured['dependencies'],
+                {
+                    'espressif/esp_board_manager': '^0.5.7',
+                    'espressif/esp_boards': {
+                        'override_path': str((project_path / 'local' / 'esp_boards').resolve()),
+                        'path': str((project_path / 'fallback' / 'esp_boards').resolve()),
+                        'require': 'private',
+                        'matches': [{'if': 'target == esp32s3', 'version': '~0.7.3'}],
+                        'rules': [{'if': 'idf_version >=5.4.0'}],
+                    },
+                    'vendor/custom_boards_preview': {'path': str(preview_boards.resolve())},
+                    'vendor/custom_board': {
+                        'git': 'https://example.com/boards.git',
+                        'path': 'components/custom_board',
+                    },
+                    'vendor/registry_boards': '^1.2.0',
+                },
+            )
+            self.assertEqual(manifest_path.read_bytes(), manifest_before)
 
     def test_direct_path_rejects_broken_override_path(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

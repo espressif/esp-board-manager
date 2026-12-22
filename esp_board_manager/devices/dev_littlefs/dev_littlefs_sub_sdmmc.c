@@ -20,13 +20,12 @@
 static const char *TAG = "DEV_LITTLEFS_SUB_SDMMC";
 
 #ifdef CONFIG_LITTLEFS_SDMMC_SUPPORT
-static void dev_littlefs_call_host_deinit(const sdmmc_host_t *host_config)
+static esp_err_t dev_littlefs_call_host_deinit(const sdmmc_host_t *host_config)
 {
     if (host_config->flags & SDMMC_HOST_FLAG_DEINIT_ARG) {
-        host_config->deinit_p(host_config->slot);
-    } else {
-        host_config->deinit();
+        return host_config->deinit_p(host_config->slot);
     }
+    return host_config->deinit();
 }
 #endif  /* CONFIG_LITTLEFS_SDMMC_SUPPORT */
 
@@ -171,26 +170,34 @@ int dev_littlefs_sub_sdmmc_deinit(void *device_handle)
     return -1;
 #else
     dev_littlefs_handle_t *handle = (dev_littlefs_handle_t *)device_handle;
+    esp_err_t ret = ESP_OK;
+    esp_err_t err;
     if (handle->card) {
-        esp_err_t ret = esp_vfs_littlefs_unregister_sdmmc(handle->card);
-        if (ret != ESP_OK) {
-            ESP_LOGW(TAG, "Failed to unregister LittleFS SDMMC card: %s", esp_err_to_name(ret));
+        err = esp_vfs_littlefs_unregister_sdmmc(handle->card);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to unregister LittleFS SDMMC card: %s", esp_err_to_name(err));
+            ret = err;
         }
     }
 
-    dev_littlefs_call_host_deinit(&handle->host);
+    err = dev_littlefs_call_host_deinit(&handle->host);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to deinitialize SDMMC host: %s", esp_err_to_name(err));
+        ret = ret != ESP_OK ? ret : err;
+    }
 #ifdef SOC_GP_LDO_SUPPORTED
     if (handle->host.pwr_ctrl_handle) {
-        esp_err_t ret = sd_pwr_ctrl_del_on_chip_ldo(handle->host.pwr_ctrl_handle);
-        if (ret != ESP_OK) {
-            ESP_LOGW(TAG, "Failed to delete on-chip LDO power control driver: %s", esp_err_to_name(ret));
+        err = sd_pwr_ctrl_del_on_chip_ldo(handle->host.pwr_ctrl_handle);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to delete on-chip LDO power control driver: %s", esp_err_to_name(err));
+            ret = ret != ESP_OK ? ret : err;
         }
         handle->host.pwr_ctrl_handle = NULL;
     }
 #endif  /* SOC_GP_LDO_SUPPORTED */
     free(handle->card);
     free(handle);
-    return 0;
+    return ret;
 #endif  /* CONFIG_LITTLEFS_SDMMC_SUPPORT */
 }
 

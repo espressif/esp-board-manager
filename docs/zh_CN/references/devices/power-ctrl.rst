@@ -73,8 +73,12 @@ GPIO 电源控制
 
 ``gpio`` 模式初始化时引用配置中的 ``gpio`` 外设并保存外设句柄；收到上电请求时把 GPIO 设置为 ``active_level``，收到下电请求时设置为相反电平。``power_ctrl`` 设备本身只定义电源控制资源，需要被控制的设备通过 ``power_ctrl_device`` 字段引用该设备名，例如 ``audio_codec``、``fs_fat`` 或 ``display_lcd`` 的板级配置。
 
+.. _power-ctrl-custom:
+
 自定义电源控制
-^^^^^^^^^^^^^^^^^
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+完整字段见 :ref:`power-ctrl-custom-full`\ 。
 
 板级需要使用 PMIC、IO 扩展器、多路电源或特定上电时序时使用 ``custom``。在板级代码中以与 ``power_ctrl`` 设备同名的名称注册操作。``init`` 与 ``deinit`` 为可选，``set_power`` 为必选。框架会在调用 ``init`` 前引用 ``peripherals`` 中的外设，并在 ``deinit`` 后释放引用。PMIC 等独立 device 依赖应使用 ``depends_on`` 声明。
 
@@ -148,8 +152,10 @@ GPIO 电源控制完整字段
         - gpio_name: gpio             # [TO_BE_CONFIRMED] GPIO peripheral name (must reference a GPIO peripheral)
           active_level: 1             # [TO_BE_CONFIRMED] Active level (0-low, 1-high) when power is on
 
+.. _power-ctrl-custom-full:
+
 自定义电源控制完整字段
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 .. code-block:: yaml
 

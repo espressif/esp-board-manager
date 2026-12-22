@@ -194,3 +194,11 @@ def parse(name: str, config: dict, peripherals_dict=None) -> dict:
             },
         },
     }
+
+
+def get_defines(name: str, parse_result: dict) -> dict:
+    touch_config = parse_result['struct_init']['touch_config']
+    return {
+        'X_MAX': touch_config['x_max'],
+        'Y_MAX': touch_config['y_max'],
+    }

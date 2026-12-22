@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
@@ -14,6 +17,25 @@
 #include "esp_board_manager_includes.h"
 
 static const char *TAG = "BMGR_DISPLAY_LVGL";
+
+typedef struct {
+    uint16_t  x;
+    uint16_t  y;
+} lcd_area_alignment_t;
+
+static void lcd_round_area(lv_area_t *area, void *user_data)
+{
+    const lcd_area_alignment_t *align = user_data;
+    // LVGL passes a clipped rectangle with inclusive end coordinates.
+    if (align->x > 1) {
+        area->x1 -= area->x1 % align->x;
+        area->x2 += align->x - 1 - area->x2 % align->x;
+    }
+    if (align->y > 1) {
+        area->y1 -= area->y1 % align->y;
+        area->y2 += align->y - 1 - area->y2 % align->y;
+    }
+}
 
 static esp_err_t lcd_lvgl_adapter_init(void)
 {
@@ -33,7 +55,7 @@ static esp_err_t lcd_lvgl_adapter_init(void)
     return ESP_OK;
 }
 
-#if CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUB_DSI_SUPPORT || CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUB_RGB_SUPPORT || CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUB_RGB_3WIRE_SPI_SUPPORT
+#if CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUB_RGB_SUPPORT || CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUB_RGB_3WIRE_SPI_SUPPORT
 static esp_lv_adapter_rotation_t lcd_get_rotation(const dev_display_lcd_config_t *lcd_cfg)
 {
     if (lcd_cfg->swap_xy) {
@@ -42,7 +64,9 @@ static esp_lv_adapter_rotation_t lcd_get_rotation(const dev_display_lcd_config_t
 
     return (lcd_cfg->mirror_x || lcd_cfg->mirror_y) ? ESP_LV_ADAPTER_ROTATE_180 : ESP_LV_ADAPTER_ROTATE_0;
 }
+#endif  /* CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUB_RGB_SUPPORT || CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUB_RGB_3WIRE_SPI_SUPPORT */
 
+#if CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUB_DSI_SUPPORT || CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUB_RGB_SUPPORT || CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUB_RGB_3WIRE_SPI_SUPPORT
 static esp_lv_adapter_tear_avoid_mode_t lcd_get_tear_mode(uint8_t num_fbs)
 {
     if (num_fbs >= 3) {
@@ -56,14 +80,15 @@ static esp_lv_adapter_tear_avoid_mode_t lcd_get_tear_mode(uint8_t num_fbs)
 #endif  /* CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUB_DSI_SUPPORT || CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUB_RGB_SUPPORT || CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUB_RGB_3WIRE_SPI_SUPPORT */
 
 static lv_display_t *lcd_lvgl_adapter_register_display(const dev_display_lcd_config_t *lcd_cfg,
-                                                       const dev_display_lcd_handles_t *lcd_handles)
+                                                       const dev_display_lcd_handles_t *lcd_handles,
+                                                       lcd_area_alignment_t *align)
 {
     esp_lv_adapter_rotation_t rotation = ESP_LV_ADAPTER_ROTATE_0;
     esp_lv_adapter_display_config_t disp_cfg;
 
     if (strcmp(lcd_cfg->sub_type, ESP_BOARD_DEVICE_LCD_SUB_TYPE_DSI) == 0) {
 #if CONFIG_ESP_BOARD_DEV_DISPLAY_LCD_SUB_DSI_SUPPORT
-        rotation = lcd_get_rotation(lcd_cfg);
+        // BMGR already applies DSI orientation to the panel. Keep software rotation at zero.
         disp_cfg = ESP_LV_ADAPTER_DISPLAY_MIPI_DEFAULT_CONFIG(lcd_handles->panel_handle,
                                                               lcd_handles->io_handle,
                                                               lcd_cfg->lcd_width,
@@ -117,6 +142,14 @@ static lv_display_t *lcd_lvgl_adapter_register_display(const dev_display_lcd_con
         return NULL;
     }
 
+    // Only software rotation changes the axes seen by LVGL.
+    bool swap_axes = rotation == ESP_LV_ADAPTER_ROTATE_90 || rotation == ESP_LV_ADAPTER_ROTATE_270;
+    align->x = swap_axes ? lcd_cfg->area_align_y : lcd_cfg->area_align_x;
+    align->y = swap_axes ? lcd_cfg->area_align_x : lcd_cfg->area_align_y;
+    if (disp_cfg.profile.buffer_height > 0 && disp_cfg.profile.buffer_height < align->y) {
+        disp_cfg.profile.buffer_height = align->y;
+    }
+
     ESP_LOGI(TAG, "Register LCD to LVGL adapter: sub_type=%s, size=%dx%d, rotation=%d, tear_mode=%d",
              lcd_cfg->sub_type, lcd_cfg->lcd_width, lcd_cfg->lcd_height, rotation, disp_cfg.tear_avoid_mode);
 
@@ -166,14 +199,23 @@ void app_main(void)
 
     /* Add display to LVGL adapter */
     dev_display_lcd_handles_t *lcd_handles = (dev_display_lcd_handles_t *)lcd_handle;
-    lv_display_t *disp = lcd_lvgl_adapter_register_display(lcd_cfg, lcd_handles);
+    lcd_area_alignment_t align;
+    lv_display_t *disp = lcd_lvgl_adapter_register_display(lcd_cfg, lcd_handles, &align);
     if (!disp) {
         ESP_LOGE(TAG, "Failed to register display to LVGL adapter");
         goto cleanup_adapter;
     }
 
-    /* Initialize Touch (Optional) */
     lv_indev_t *touch_indev = NULL;
+    if (align.x > 1 || align.y > 1) {
+        ret = esp_lv_adapter_set_area_rounder_cb(disp, lcd_round_area, &align);
+        if (ret != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to set LCD refresh alignment: %s", esp_err_to_name(ret));
+            goto cleanup_lvgl;
+        }
+    }
+
+    /* Initialize Touch (Optional) */
 #ifdef CONFIG_ESP_BOARD_DEV_LCD_TOUCH_SUPPORT
     void *touch_handle = NULL;
     if (esp_board_manager_get_device_handle(ESP_BOARD_DEVICE_NAME_LCD_TOUCH, &touch_handle) == ESP_OK && touch_handle) {

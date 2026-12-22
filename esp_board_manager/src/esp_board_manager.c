@@ -93,6 +93,7 @@ esp_err_t esp_board_manager_init(void)
 esp_err_t esp_board_manager_get_periph_handle(const char *periph_name, void **periph_handle)
 {
     ESP_BOARD_RETURN_ON_FALSE(periph_name && periph_handle, ESP_BOARD_ERR_MANAGER_INVALID_ARG, TAG, "Invalid arguments");
+    *periph_handle = NULL;
     if (esp_board_runtime_get_prepare_state() == ESP_BOARD_RUNTIME_FAILED) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -109,6 +110,7 @@ esp_err_t esp_board_manager_get_periph_handle(const char *periph_name, void **pe
 esp_err_t esp_board_manager_get_device_handle(const char *dev_name, void **device_handle)
 {
     ESP_BOARD_RETURN_ON_FALSE(dev_name && device_handle, ESP_BOARD_ERR_MANAGER_INVALID_ARG, TAG, "Invalid arguments");
+    *device_handle = NULL;
     if (esp_board_runtime_get_prepare_state() == ESP_BOARD_RUNTIME_FAILED) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -253,7 +255,7 @@ esp_err_t esp_board_manager_print(void)
     const esp_board_device_desc_t *dev_desc = g_esp_board_devices;
     while (dev_desc && dev_desc->name) {
         esp_board_device_handle_t *dev_handle = esp_board_find_device_handle(dev_desc->name);
-        if (dev_handle && dev_handle->device_handle) {
+        if (dev_handle && dev_handle->ref_count && dev_handle->device_handle) {
             ESP_LOGI(TAG, "  Device: %s (%s)", dev_desc->name, dev_desc->type);
         }
         dev_desc = dev_desc->next;

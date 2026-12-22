@@ -375,15 +375,18 @@ External Codec Chip
         # Direct mapping to audio_codec_cfg_t.adc_cfg.
         adc_cfg:
           digital_mic: false
-          # ADC channel logical labels (supports the following only), comma separated string, MSB to LSB:
+          # ADC channel labels in codec_dev logical channel order (ID 1 first).
           # - FC: Front Center
           # - RE: Reference
           # - FL/FR: Front Left/Right
           # - SL/SR: Side Left/Right
           # - BL/BR: Back Left/Right
           # - NA: Not Available/Not Enable
-          # Labels are in codec_dev 2.0 channel order, from LSB to MSB.
           label: []
+
+        # Optional capture microphone positions. Omit or use [] when positions are unavailable.
+        # Each entry has adc_label_id (one-based index into adc_cfg.label) and x, y, z in meters.
+        mic_coord: []
 
         # Direct mapping to audio_codec_cfg_t.dac_cfg. Configure only when the codec supports it.
         dac_cfg:
@@ -620,6 +623,95 @@ Board-level Reference
 - ``esp_friends_boards/esp32_s3_korvo_2l/board_peripherals.yaml``: STD I2S input/output configuration.
 - ``esp_boards/esp32_s3_korvo_2_3/board_devices.yaml``: ES8311 playback and ES7210 recording configuration.
 - ``esp_boards/esp32_s3_korvo_2_3/board_peripherals.yaml``: TDM I2S input/output configuration.
+
+.. _audio-codec-mic-coordinates:
+
+Microphone Coordinates
+----------------------
+
+Set ``config.mic_coord`` on a capture device to describe its physical microphones. Each entry identifies a microphone by ``adc_label_id``, the one-based position in ``adc_cfg.label`` and the logical channel ID used by ``esp_codec_dev``. Each ID must be unique and point to a microphone label such as ``FL`` or ``FR``. ``RE`` and ``NA`` entries carry no coordinates. If a label occurs more than once, use its position to identify the corresponding microphone. The ``x``, ``y``, and ``z`` coordinates are finite numbers in meters.
+
+For example, add this fragment to the ``audio_adc`` capture device in ``board_devices.yaml``. The two front microphones are 5 cm apart along the x axis, with the origin at the midpoint.
+
+.. code-block:: yaml
+
+    config:
+      adc_enabled: true
+      adc_cfg:
+        label: [FL, FR, RE, NA]
+      mic_coord:
+        - {adc_label_id: 1, x: -0.025, y: 0, z: 0}  # Front left
+        - {adc_label_id: 2, x:  0.025, y: 0, z: 0}  # Front right
+
+Use :cpp:func:`esp_board_manager_get_device_config` to read the ``dev_audio_codec_config_t``. ``cfg->mic_num`` gives the number of positions and ``cfg->mic_coord[i]`` is a ``board_codec_mic_coord_t`` containing ``adc_label_id``, ``x``, ``y``, and ``z``. Omitting ``mic_coord`` or setting it to ``[]`` produces a count of zero and a ``NULL`` pointer.
+
+ESP-SR AFE Input Layout
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+Use an ESP-SR version that provides ``afe_config_init_with_layout()`` (such as 3.0.0 or later). After opening the capture codec with the format required by AFE (for example, 16 kHz, 16-bit interleaved PCM), assemble the AFE layout in four steps: read ``adc_cfg.label`` and ``mic_coord`` from Board Manager, query the interleaved PCM channel order via ``esp_codec_dev_get_data_layout()``, map each slot's logical channel ID to its role (``M`` for microphone, ``R`` for playback reference, ``N`` for unused) and aligned coordinate, and pass the result to ``afe_config_init_with_layout()``. Use a right-handed coordinate system for ESP-SR. If an application masks a physical microphone as ``X``, keep its coordinate entry in ``mic_coord`` in slot order.
+
+For the YAML above, an effective map of ``ESP_CODEC_DEV_CHANNEL_MAP_4CH(2, 3, 1, 4)`` puts ``FR, RE, FL, NA`` in PCM order. Feed the four-channel PCM from ``esp_codec_dev_read()`` directly to AFE in that order. The input format is ``MRMN`` and the compact coordinate array contains the right microphone followed by the left microphone.
+
+.. code-block:: c
+
+    // Open capture with 16 kHz / 16-bit interleaved PCM before running the steps below.
+    const dev_audio_codec_config_t *cfg = NULL;
+    const dev_audio_codec_handles_t *handles = NULL;
+    esp_board_manager_get_device_config("audio_adc", (void **)&cfg);
+    esp_board_manager_get_device_handle("audio_adc", (void **)&handles);
+
+    // 1. Map adc_cfg.label (1-based) to AFE roles: 'M' (mic), 'R' (ref), 'N' (unused).
+    char roles[ESP_CODEC_DEV_MAX_MAP_CHANNELS] = {0};
+    int adc_count = 0;
+    for (const char *p = cfg->codec_adc_cfg.label; p && *p && adc_count < ESP_CODEC_DEV_MAX_MAP_CHANNELS; ) {
+        p += strspn(p, " ,");
+        if (!*p) {
+            break;
+        }
+        roles[adc_count++] = (strncmp(p, "RE", 2) == 0) ? 'R' :
+                             (strncmp(p, "NA", 2) == 0) ? 'N' : 'M';
+        p = strchr(p, ',');
+    }
+
+    // 2. Query the actual PCM channel order from esp_codec_dev.
+    esp_codec_dev_channel_map_t map = {0};
+    esp_codec_dev_get_data_layout(handles->codec_dev, &map);
+    const uint8_t ch_ids[8] = {
+        map.ch1, map.ch2, map.ch3, map.ch4, map.ch5, map.ch6, map.ch7, map.ch8,
+    };
+
+    // 3. Build input_format and align mic_coord in PCM slot order.
+    char input_format[ESP_CODEC_DEV_MAX_MAP_CHANNELS + 1] = {0};
+    PlaneCoord coords[AFE_MAX_MIC_NUM];
+    int mic_count = 0;
+    for (int slot = 0; slot < ESP_CODEC_DEV_MAX_MAP_CHANNELS && ch_ids[slot] > 0 && ch_ids[slot] <= adc_count; ++slot) {
+        uint8_t id = ch_ids[slot];
+        char role = roles[id - 1];
+        input_format[slot] = role;
+        if (role == 'M' && cfg->mic_num > 0 && mic_count < AFE_MAX_MIC_NUM) {
+            for (int i = 0; i < cfg->mic_num; ++i) {
+                if (cfg->mic_coord[i].adc_label_id == id) {
+                    coords[mic_count++] = (PlaneCoord){
+                        .x = cfg->mic_coord[i].x,
+                        .y = cfg->mic_coord[i].y,
+                        .z = cfg->mic_coord[i].z,
+                    };
+                    break;
+                }
+            }
+        }
+    }
+
+    // 4. Initialize ESP-SR AFE (use AFE_TYPE_MIMO with VADNet when DOA is required).
+    const afe_input_layout_t layout = {
+        .input_format = input_format,
+        .mic_coord = coords,
+    };
+    afe_config_t *afe_cfg = (cfg->mic_num > 0)
+        ? afe_config_init_with_layout(&layout, models, AFE_TYPE_FAR_FIELD, AFE_MODE_LOW_COST)
+        : afe_config_init(input_format, models, AFE_TYPE_FD, AFE_MODE_LOW_COST);
+
+When the board omits ``mic_coord``, the snippet falls back to ``afe_config_init()``. After creating the AFE instance, read ``get_feed_chunksize() * get_feed_channel_num() * sizeof(int16_t)`` bytes of interleaved PCM via ``esp_codec_dev_read()`` and pass the buffer directly to ``afe_handle->feed()``. Call ``afe_config_free(afe_cfg)`` when done with the configuration.
 
 .. _audio-codec-notes:
 

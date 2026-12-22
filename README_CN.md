@@ -14,9 +14,10 @@ ESP Board Manager 是乐鑫推出的开发板管理组件。它使用 YAML 文�
 
 该组件已发布到 [IDF Component Registry](https://components.espressif.com/components/espressif/esp_board_manager)。
 
-Board Manager 网页工具：[https://board-manager.espressif.com](https://board-manager.espressif.com)
-
-最新版本的在线文档：[https://docs.espressif.com/projects/esp-board-manager/zh_CN](https://docs.espressif.com/projects/esp-board-manager/zh_CN)
+- 官网主页：[https://board-manager.espressif.com/zh-hans](https://board-manager.espressif.com/zh-hans)
+- 生态社区：[https://board-manager.espressif.com/zh-hans/community](https://board-manager.espressif.com/zh-hans/community)
+- 在线配置工具：[https://board-manager.espressif.com/zh-hans/configurator](https://board-manager.espressif.com/zh-hans/configurator)
+- 最新版本在线文档：[https://docs.espressif.com/projects/esp-board-manager/zh_CN](https://docs.espressif.com/projects/esp-board-manager/zh_CN)
 
 ## 支持的板级
 
@@ -29,6 +30,7 @@ ESP Board Manager 通过以下板级组件支持不同厂商的开发板：
 | [<img src="docs/_static/logos/m5stack.svg" alt="M5Stack" width="120">](https://m5stack.com/) | `espressif/m5stack_boards` | [GitHub](https://github.com/espressif/esp-board-manager/tree/main/m5stack_boards) · [组件仓库](https://components.espressif.com/components/espressif/m5stack_boards) |
 | [<img src="docs/_static/logos/waveshare.png" alt="Waveshare" width="120">](https://www.waveshare.com/) | `waveshare/waveshare_boards` | [GitHub](https://github.com/waveshareteam/waveshare_boards) · [组件仓库](https://components.espressif.com/components/waveshare/waveshare_boards) |
 | [<img src="docs/_static/logos/guition.webp" alt="Guition" width="120">](https://www.guition.com/model-selection) | `guition/guition_boards` | [GitHub](https://github.com/Guition-JC/Guition) · [组件仓库](https://components.espressif.com/components/guition/guition_boards) |
+| [<img src="docs/_static/logos/lilygo.png" alt="LILYGO" width="120">](https://lilygo.cc/) | `lilygo/lilygo_boards` | [GitHub](https://github.com/Xinyuan-LilyGO/LilyGoLib/tree/master/lilygo_boards) · [组件仓库](https://components.espressif.com/components/lilygo/lilygo_boards) |
 
 `esp_board_manager` 默认依赖 `espressif/esp_boards`，可以直接通过 `idf.py bmgr -l` 查看和选择这些官方开发板。使用其他板级组件时，请将对应组件添加到工程依赖中。
 

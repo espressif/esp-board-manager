@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.0-beta1
+
+### Bug Fixes
+
+- Use USB-Serial/JTAG as the primary console on ESP32-S3-SparkBot (`esp_sparkbot`). Its LCD CS and DC signals occupy GPIO44 (`U0RXD`) and GPIO43 (`U0TXD`), and the board connects via native USB-Serial/JTAG.
+
+### Modifications
+
+- Declare `espressif/esp_board_manager >= 0.7.1` in `idf_component.yml` so projects pulling `esp_friends_boards` enforce the minimum compatible Board Manager version.
+- Read `expander_handle` from `dev_gpio_expander_handles_t` in ESP32-S3-BOX-2 custom button setup when built with `esp_board_manager` `1.0.0-beta1` or later, while retaining compatibility with `0.7.1` and later.
+
 ## 0.6.1
 
 ### Features

@@ -111,12 +111,14 @@ int dev_fs_fat_init(void *cfg, int cfg_size, void **device_handle);
  * @brief  Deinitialize SD card device to free the allocated resources
  *
  *         It will call the sub-device deinitialize function too.
+ * @note  For SDMMC and SPI, an unmount error clears the card pointer and mount point.
+ *        Restart before using this device through BMGR again.
  *
  * @param[in]  device_handle  Pointer to the device handle to be deinitialized
  *
  * @return
- *       - 0               On success
- *       - Negative_value  On failure
+ *       - 0         On success
+ *       - Non-zero  On failure
  */
 int dev_fs_fat_deinit(void *device_handle);
 

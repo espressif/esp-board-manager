@@ -392,34 +392,46 @@ esp_err_t test_dev_camera()
 
 esp_err_t test_dev_camera_deinit_busy(void)
 {
+    esp_err_t ret = esp_board_manager_init_device_by_name(BMGR_TEST_NAME_CAMERA);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+
     dev_camera_handle_t *camera_handle = NULL;
-    esp_err_t ret = esp_board_manager_get_device_handle(BMGR_TEST_NAME_CAMERA, (void **)&camera_handle);
-    if (ret != ESP_OK || camera_handle == NULL || camera_handle->dev_path == NULL) {
-        ESP_LOGE(TAG, "Failed to get camera device");
+    ret = esp_board_manager_get_device_handle(BMGR_TEST_NAME_CAMERA, (void **)&camera_handle);
+    int fd = -1;
+    if (ret == ESP_OK && camera_handle != NULL && camera_handle->dev_path != NULL) {
+        fd = open(camera_handle->dev_path, O_RDONLY);
+    }
+    if (fd < 0) {
+        ESP_LOGE(TAG, "Failed to open the camera for the busy deinit test");
+        esp_err_t cleanup_ret = esp_board_manager_deinit_device_by_name(BMGR_TEST_NAME_CAMERA);
+        if (cleanup_ret != ESP_OK) {
+            ESP_LOGE(TAG, "Camera cleanup failed: %s. Restart the board", esp_err_to_name(cleanup_ret));
+        }
         return ret != ESP_OK ? ret : ESP_FAIL;
     }
 
-    int fd = open(camera_handle->dev_path, O_RDONLY);
-    if (fd < 0) {
-        ESP_LOGE(TAG, "failed to open device");
-        return ESP_FAIL;
-    }
-
     ret = esp_board_manager_deinit_device_by_name(BMGR_TEST_NAME_CAMERA);
+    if (close(fd) != 0) {
+        ESP_LOGE(TAG, "Failed to close the camera. Restart the board");
+        return ESP_FAIL;
+    }
     if (ret == ESP_OK) {
-        ESP_LOGE(TAG, "Camera deinit succeeded while video device is still open");
-        close(fd);
+        ESP_LOGE(TAG, "Camera deinit succeeded with V4L2 open. Check for other camera references");
         return ESP_FAIL;
     }
 
-    dev_camera_handle_t *kept_handle = NULL;
-    esp_err_t get_ret = esp_board_manager_get_device_handle(BMGR_TEST_NAME_CAMERA, (void **)&kept_handle);
-    close(fd);
-    if (get_ret != ESP_OK || kept_handle == NULL) {
-        ESP_LOGE(TAG, "Camera handle was released after failed deinit");
+    ESP_LOGW(TAG, "Camera deinit failed as expected. Restart the board before running other tests");
+    ret = esp_board_manager_get_device_handle(BMGR_TEST_NAME_CAMERA, (void **)&camera_handle);
+    if (ret != ESP_BOARD_ERR_MANAGER_DEVICE_NOT_FOUND || camera_handle != NULL) {
+        ESP_LOGE(TAG, "Expected no camera handle after failed deinit, got %s", esp_err_to_name(ret));
         return ESP_FAIL;
     }
-
-    ESP_LOGI(TAG, "Camera deinit correctly failed while video device is open");
+    ret = esp_board_manager_init_device_by_name(BMGR_TEST_NAME_CAMERA);
+    if (ret != ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "Expected camera init to be blocked after failed deinit, got %s", esp_err_to_name(ret));
+        return ESP_FAIL;
+    }
     return ESP_OK;
 }

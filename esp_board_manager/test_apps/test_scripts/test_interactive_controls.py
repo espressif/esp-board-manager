@@ -455,3 +455,50 @@ int main(void) {
 }
 ''', extra_flags=('-D_GNU_SOURCE', '-I', str(argtable.parent)))
     subprocess.run([str(binary)], check=True, capture_output=True, text=True)
+
+
+def test_camera_busy_runs_only_by_name_and_owns_its_reference(tmp_path, bmgr_root, host_board_linker_flags):
+    main = bmgr_root / 'test_apps/main'
+    sources = [main / path for path in ('cases/bmgr_case_camera.c', 'framework/bmgr_test_registry.c',
+                                        'support/bmgr_test_json.c', 'support/bmgr_test_options.c')]
+    headers = {
+        'sdkconfig.h': '#define CONFIG_ESP_BOARD_DEV_CAMERA_SUPPORT 1\n',
+        'esp_err.h': ERRORS + '#include <assert.h>\n#define ESP_ERROR_CHECK(x) assert((x) == ESP_OK)\n',
+        'esp_bit_defs.h': '#define BIT(n) (1U << (n))\n',
+        'esp_log.h': LOGS,
+    }
+    binary = _build(tmp_path, bmgr_root, host_board_linker_flags, sources, headers, r'''
+#include <assert.h>
+#include <string.h>
+#include "esp_board_manager.h"
+#include "bmgr_test_names.h"
+#include "bmgr_test_registry.h"
+#include "test_dev_camera.h"
+#include "test_dev_camera_auto.h"
+
+static int busy_runs, captures, inits, deinits;
+const char *esp_err_to_name(esp_err_t err) { (void)err; return "error"; }
+bool esp_board_manager_check_name(const char *name) { return !strcmp(name, BMGR_TEST_NAME_CAMERA); }
+esp_err_t bmgr_test_target_init(const char *name) { assert(name); inits++; return ESP_OK; }
+esp_err_t bmgr_test_target_deinit(const char *name) { assert(name); deinits++; return ESP_OK; }
+esp_err_t test_dev_camera(void) { captures++; return ESP_OK; }
+esp_err_t test_dev_camera_auto_capture(test_dev_camera_auto_summary_t *s) { (void)s; return ESP_FAIL; }
+esp_err_t test_dev_camera_deinit_busy(void) { busy_runs++; return ESP_OK; }
+
+int main(void) {
+    bmgr_test_context_t ctx = {0};
+    bmgr_test_case_summary_t summary;
+    bmgr_register_camera_cases();
+    assert(bmgr_test_registry_run_all(&ctx, NULL, false, &summary) == ESP_OK);
+    assert(captures == 1 && busy_runs == 0);
+    assert(bmgr_test_registry_run_all(&ctx, "camera", true, &summary) == ESP_OK);
+    assert(captures == 2 && busy_runs == 0);
+    const bmgr_test_case_t *test = bmgr_test_registry_find("camera.deinit_busy");
+    assert(test && bmgr_test_case_run(&ctx, test, 0, NULL, NULL) == ESP_OK);
+    ctx.board_inited = true;
+    assert(bmgr_test_case_run(&ctx, test, 0, NULL, NULL) == ESP_ERR_INVALID_STATE);
+    assert(busy_runs == 1 && inits == 2 && deinits == 2);
+    return 0;
+}
+''', extra_flags=tuple('-I' + str(main / path) for path in ('.', 'framework', 'automation', 'support')))
+    subprocess.run([str(binary)], check=True)
