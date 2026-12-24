@@ -1,11 +1,11 @@
 # ESP Board Manager ecosystem / 生态统计
 
-Updated at / 更新时间: **2026-12-23T00:03:53Z**
+Updated at / 更新时间: **2026-12-24T00:03:44Z**
 
 | Metric / 指标 | Count / 数量 |
 | --- | ---: |
-| Supported boards / 适配的板卡 | 220 |
-| Projects using Board Manager / 支持的项目 | 117 |
+| Supported boards / 适配的板卡 | 239 |
+| Projects using Board Manager / 支持的项目 | 120 |
 
 The scanner compares board definitions across all public sources. It adds new models automatically, counts matching sources once and leaves ambiguous matches for review. The count measures published board definitions, independent of hardware testing.
 
