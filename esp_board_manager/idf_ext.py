@@ -25,7 +25,7 @@ import click
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Dict, List, Optional, Sequence, Set, Tuple, Union
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 import logging
 
 # Add current directory to path for imports
@@ -121,16 +121,35 @@ def _needs_build_target_check(tasks) -> bool:
 _GLOBAL_CALLBACK_RUN_KEYS: Set[Tuple[str, str, Tuple[str, ...]]] = set()
 
 
+def _is_placeholder_bmgr_action(action: Any) -> bool:
+    if not isinstance(action, dict):
+        return False
+    callback = action.get('callback')
+    if callback is None:
+        return False
+    callback_name = getattr(callback, '__name__', '')
+    callback_module = getattr(callback, '__module__', '') or ''
+    return (
+        callback_name == '_placeholder_bmgr_callback'
+        or callback_module == 'bmgr_placeholder_ext'
+        or callback_module.endswith('.bmgr_placeholder_ext')
+    )
+
+
 def _base_actions_have_bmgr(base_actions: Dict) -> bool:
     actions = base_actions.get('actions', {}) if isinstance(base_actions, dict) else {}
     if not isinstance(actions, dict):
         return False
 
-    identifiers = set(actions.keys())
-    for action in actions.values():
-        if isinstance(action, dict):
-            identifiers.update(action.get('aliases', []))
-    return bool({'bmgr', 'gen-bmgr-config'} & identifiers)
+    bmgr_names = {'bmgr', 'gen-bmgr-config'}
+    for name, action in actions.items():
+        if _is_placeholder_bmgr_action(action):
+            continue
+        if name in bmgr_names:
+            return True
+        if isinstance(action, dict) and (bmgr_names & set(action.get('aliases', []))):
+            return True
+    return False
 
 
 @dataclass

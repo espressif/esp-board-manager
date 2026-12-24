@@ -78,22 +78,29 @@ board_manager.defaults 与 Kconfig.projbuild 的合并与覆盖
 
    ``board_amend.yaml`` 清单中的 ``sdkconfig.defaults.board`` 与 ``Kconfig.projbuild`` 必须显式列在 ``apply:`` 中才会参与合并。放在 amend 目录但未列出的文件会被忽略并输出 INFO 日志。详细规则见 :doc:`/create-board/amend`。
 
+.. _sdkconfig-defaults-precedence:
+
 构建集成：SDKCONFIG_DEFAULTS 优先级
 ----------------------------------------------------------------------
 
 构建时，ESP-IDF 读取一组 ``SDKCONFIG_DEFAULTS``\ 。这组文件由 ``SDKCONFIG_DEFAULTS`` 环境变量或 CMake 变量声明。
 
-当工程没有 ``sdkconfig`` 时，BMGR 为 ``idf.py build``\ 、``idf.py menuconfig`` 和 ``idf.py reconfigure`` 组装默认值文件列表。靠后的文件优先级更高。
+为了让选中的开发板默认配置生效，同时支持按工程、环境变量和命令行逐层覆盖，在工程尚无 ``sdkconfig`` 时，BMGR 为 ``idf.py build``\ 、``idf.py menuconfig`` 和 ``idf.py reconfigure`` 按以下默认顺序加载 ``SDKCONFIG_DEFAULTS``\ （靠后的文件优先级更高）：
 
 1. 工程 ``sdkconfig.defaults``\ （最低）
-2. ``components/gen_bmgr_codes/board_manager.defaults``\ （板级，含 amend）
-3. 环境变量 ``SDKCONFIG_DEFAULTS``
-4. 工程根目录下的 ``board_manager.defaults.<board_name>``\ （如存在）
+2. ``components/gen_bmgr_codes/board_manager.defaults``\ （板级默认，含 amend）
+3. 工程根目录下的 ``board_manager.defaults.<board_name>``\ （如存在）
+4. 环境变量 ``SDKCONFIG_DEFAULTS``
 5. 显式指定的 ``-D SDKCONFIG_DEFAULTS``\ （最高）
 
-文件后缀须与实际选中的开发板名称完全一致，通过索引或路径选板时也使用该名称。例如，工程根目录下的 ``board_manager.defaults.esp32_s3_korvo_2_3`` 为 ``esp32_s3_korvo_2_3`` 设置应用默认值。如果 ``-D SDKCONFIG_DEFAULTS`` 也列出了同一路径，BMGR 仅按该路径在显式列表中的位置加载一次。
+其中，``board_manager.defaults.<board_name>`` 用于在工程侧为单块开发板单独覆盖 Kconfig 默认值，详细用法与使用场景见 :ref:`project-board-sdkconfig-defaults`。
 
-已有 ``sdkconfig`` 时，普通构建中的 BMGR 检查只提示配置差异。用 ``idf.py bmgr -b <board>`` 重选同一块板时，BMGR 按上述优先级更新 ``sdkconfig`` 中的选板和设备、外设能力配置，保留其他设置。未传入 ``-D SDKCONFIG_DEFAULTS`` 时，BMGR 会复用当前构建目录中缓存的显式默认值文件列表。
+如果需要通过 ``-D SDKCONFIG_DEFAULTS``\ （或环境变量）传入自定义配置文件，建议按期望顺序显式列出所有需要生效的文件，或只传入额外的覆盖文件：
+
+- 如果未显式指定 ``board_manager.defaults`` 和 ``board_manager.defaults.<board_name>``\ ，或仅在开头按默认顺序写出了 ``sdkconfig.defaults``\ （例如 ``-D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.ci"``\ ），BMGR 会按上述默认顺序插入板卡默认文件，不会让 ``sdkconfig.defaults`` 覆盖板卡配置。
+- 如果在 ``-D SDKCONFIG_DEFAULTS`` 中显式指定了其他顺序（例如将 ``board_manager.defaults`` 写在 ``sdkconfig.defaults`` 之前，或显式列出 ``board_manager.defaults.<board_name>``\ ），BMGR 会保留 ``-D`` 中的顺序，不再重排。
+
+工程已有 ``sdkconfig`` 时，普通构建只会提示配置差异而不修改 ``sdkconfig``\ 。使用 ``idf.py bmgr -b <board>`` 重选同一块开发板时，BMGR 会按上述优先级同步选板与设备/外设能力符号（未传 ``-D SDKCONFIG_DEFAULTS`` 时复用当前构建目录中缓存的显式列表），其他配置项保持不变。
 
 切换开发板时，``idf.py bmgr -b <other_board>`` 会重新生成 ``board_manager.defaults`` 与 ``Kconfig.projbuild``，并备份与清理旧 ``sdkconfig`` 中由上一块开发板写入的能力宏。
 

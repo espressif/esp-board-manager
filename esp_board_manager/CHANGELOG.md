@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.0.0-beta2
+
+### Bug Fixes
+
+- Kept leading `sdkconfig.defaults` and `components/gen_bmgr_codes/board_manager.defaults` entries at the bottom of `SDKCONFIG_DEFAULTS` when passed via environment or `-D` in that order (as in standard ESP-IDF commands and `idf-build-apps`), preventing them from overriding `board_manager.defaults.<board_name>` or override files such as `sdkconfig.ci`. Custom orderings explicitly written in `-D` are preserved intact.
+- Allowed the real BMGR `idf.py` extension to replace `esp-bmgr-assist` placeholder `bmgr` / `gen-bmgr-config` actions instead of skipping registration. This prevents compact `-DSDKCONFIG_DEFAULTS=...` invocations (such as those from `idf-build-apps`) from dropping the BMGR global callback when paired with older `esp-bmgr-assist` installations.
+
+### Modifications
+
+- Moved project-root `board_manager.defaults.<board_name>` ahead of the `SDKCONFIG_DEFAULTS` environment variable (`sdkconfig.defaults` → `board_manager.defaults` → `board_manager.defaults.<board_name>` → environment `SDKCONFIG_DEFAULTS` → `-D SDKCONFIG_DEFAULTS`), aligning environment overrides with standard ESP-IDF builds.
+
 ## 1.0.0-beta1
 
 ### Features

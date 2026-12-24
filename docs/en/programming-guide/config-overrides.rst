@@ -16,6 +16,9 @@ Select a mechanism based on what needs to change and when the change is applied:
    * - Use case
      - Recommended mechanism
      - Configuration and timing
+   * - Override project or board sdkconfig defaults for a specific board without changing board YAML, devices/peripherals, or source files.
+     - :ref:`project-board-sdkconfig-defaults`
+     - Place ``board_manager.defaults.<board_name>`` in the project root; applied automatically when ``sdkconfig`` is first created or when reselecting the same board.
    * - Override the default configuration, connect a known sub-board, or add a reusable functional module.
      - :ref:`Generation-time configuration changes (amend) <board-amend>`
      - Write the differences in configuration fragments, merge them into one configuration during generation, then build the firmware.
@@ -33,6 +36,29 @@ Select a mechanism based on what needs to change and when the change is applied:
      - Put the logic in the board's ``esp_board_runtime_pre_init()``. BMGR runs it automatically before normal resource initialization.
 
 These mechanisms can be combined. ``board_revisions`` describes revision differences known ahead of time; the pre-init hook runs board hardware detection and adaptation. The hook can select a revision or call override APIs to adjust existing resources.
+
+.. _project-board-sdkconfig-defaults:
+
+Project-level per-board defaults (``board_manager.defaults.<board_name>``)
+--------------------------------------------------------------------------
+
+When one project targets multiple boards and only needs board-specific ``sdkconfig`` default overrides (without modifying board YAML, adding or removing devices/peripherals, or including extra source files), place ``board_manager.defaults.<board_name>`` directly in the project root instead of creating a full amend directory.
+
+Placement and naming rules:
+
+- Place the file in the project root (next to ``sdkconfig.defaults``). The suffix must match the exact selected board name (case-sensitive, including when selecting the board by index or path), for example ``board_manager.defaults.esp32_s3_korvo_2_3``.
+- Standard ESP-IDF target suffixes are supported in the same directory, such as ``board_manager.defaults.<board_name>.<target>``.
+- When the project has no ``sdkconfig``, ``idf.py build``, ``idf.py menuconfig``, and ``idf.py reconfigure`` load this file automatically. With an existing ``sdkconfig``, regular builds only warn about inconsistencies, while reselecting the same board with ``idf.py bmgr -b <board>`` synchronizes capability symbols using the full precedence order. See :ref:`sdkconfig-defaults-precedence` for the full order and ``-D SDKCONFIG_DEFAULTS`` rules.
+
+Usage examples
+~~~~~~~~~~~~~~
+
+- If one application needs different PSRAM speeds, partition table filenames, or application ``CONFIG_*`` defaults on ``esp32_s3_korvo_2_3`` and ``esp32_p4x_function_ev_board``, place ``board_manager.defaults.esp32_s3_korvo_2_3`` and ``board_manager.defaults.esp32_p4x_function_ev_board`` in the project root without modifying board packages or creating amend directories.
+- If you also need to modify board YAML fields, add or remove devices/peripherals, or attach source files, use :ref:`board-amend` below.
+
+.. note::
+
+   Do not disable ``CONFIG_ESP_BOARD_*_SUPPORT`` capability symbols required by the board YAML inside ``board_manager.defaults.<board_name>``. Doing so can break compilation of generated code and triggers a warning when reselecting the board. To exclude a device or peripheral during generation, set ``gen_skip: true`` in the board YAML or amend.
 
 .. _board-amend:
 

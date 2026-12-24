@@ -463,6 +463,25 @@ ESP Board Manager uses `gen_bmgr_config_codes.py` for code generation, which han
 
 **⚠️ Important**: When switching boards, the script automatically backs up and deletes the existing `sdkconfig` file during environment cleanup. This prevents residual configurations from the old board (for example, a different chip's `CONFIG_IDF_TARGET` or stale board symbols) from affecting the new board. The backup file is `components/gen_bmgr_codes/sdkconfig.bmgr_board.old`.
 
+### `SDKCONFIG_DEFAULTS` Precedence
+
+To ensure the selected board's defaults take effect while still allowing project, environment, and command-line overrides, when the project has no `sdkconfig`, BMGR assembles `SDKCONFIG_DEFAULTS` for `idf.py build`, `idf.py menuconfig`, and `idf.py reconfigure` in the following default order (later entries take precedence):
+
+1. Project `sdkconfig.defaults` (lowest)
+2. `components/gen_bmgr_codes/board_manager.defaults` (board-level defaults, including amend)
+3. Project-root `board_manager.defaults.<board_name>` (if present)
+4. Environment `SDKCONFIG_DEFAULTS`
+5. Explicit `-D SDKCONFIG_DEFAULTS` (highest)
+
+`board_manager.defaults.<board_name>` is an optional project-level per-board defaults file. When one project targets multiple boards and needs board-specific Kconfig defaults without modifying the board package or creating an amend, place this file in the project root using the exact selected board name as the suffix (for example, `board_manager.defaults.esp32_s3_korvo_2_3`).
+
+When passing custom defaults through `-D SDKCONFIG_DEFAULTS` (or the environment variable), list all required files in the desired order, or pass only the extra override files:
+
+- If `board_manager.defaults` and `board_manager.defaults.<board_name>` are omitted, or only `sdkconfig.defaults` appears at the front in the default order (for example, `-D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.ci"`), BMGR inserts the board defaults in the default order above so `sdkconfig.defaults` does not override board settings.
+- If you specify another order in `-D SDKCONFIG_DEFAULTS` (for example, placing `board_manager.defaults` before `sdkconfig.defaults`, or listing `board_manager.defaults.<board_name>` explicitly), BMGR preserves the order in `-D` without reordering it.
+
+With an existing `sdkconfig`, regular builds only warn about inconsistencies without modifying `sdkconfig`. Reselecting the same board with `idf.py bmgr -b <board>` updates the board selection and device/peripheral capability symbols using the precedence above (reusing the explicit defaults cached in the current build directory when `-D SDKCONFIG_DEFAULTS` is omitted) while preserving other settings.
+
 ## Custom Board
 
 `esp_board_manager` supports modular customization of your own development board. For specific usage methods, please refer to: [Creating a Board Guide](https://docs.espressif.com/projects/esp-board-manager/en/latest/create-board/index.html)
@@ -473,6 +492,7 @@ ESP Board Manager uses `gen_bmgr_config_codes.py` for code generation, which han
 
 BMGR supports the following configuration mechanisms:
 
+- **Project-level per-board defaults (`board_manager.defaults.<board_name>`)**: place a board-specific `sdkconfig` defaults file in the project root when you only need to override Kconfig defaults for one board without modifying the board package or writing an amend.
 - **Generation-time configuration extensions (amend)**: use `apply:` to merge configuration fragments, override existing fields, add devices or peripherals, and include sources and build configuration. Amend supports project customization, sub-board adaptation, and reuse of functional modules across boards. The merged result is determined during generation.
 - **Multi-revision configuration (board revisions)**: use `board_revisions:` to generate the base configuration and revision-specific differences so they coexist in one firmware image. Board code selects and applies a revision at runtime.
 - **Runtime overrides**: use `override_config` / `set_ops` to override existing resource config/ops. Writable descriptor tables can maintain runtime resource nodes.
@@ -603,20 +623,10 @@ export ESP_BOARD_MANAGER_SKIP_SOC_CAPABILITY_CHECK=1
 
 **Important:** When switching boards, the script automatically:
 
-1. Backs up `sdkconfig` to `components/gen_bmgr_codes/sdkconfig.bmgr_board.old` and removes the original to prevent residual configurations from the old board (e.g., different chip's CONFIG_IDF_TARGET, different board's device settings) from affecting the new board
+1. Backs up `sdkconfig` to `components/gen_bmgr_codes/sdkconfig.bmgr_board.old` and removes the original to prevent residual configurations from the old board (e.g., different chip's `CONFIG_IDF_TARGET`, different board's device settings) from affecting the new board
 2. Generates `board_manager.defaults` file with board-specific configurations from `boards/<board_name>/sdkconfig.defaults.board`
 
-When the project has no `sdkconfig`, BMGR assembles defaults for `idf.py build`, `idf.py menuconfig`, and `idf.py reconfigure` in order of increasing priority.
-
-1. Project `sdkconfig.defaults`
-2. Generated `board_manager.defaults` (including amend)
-3. Environment `SDKCONFIG_DEFAULTS`
-4. Project-root `board_manager.defaults.<board_name>`, if present
-5. Explicit `-D SDKCONFIG_DEFAULTS`
-
-Use the exact name of the selected board as the suffix. If the project-root board-specific file is also in `-D SDKCONFIG_DEFAULTS`, it is included once at its position in that list.
-
-With an existing `sdkconfig`, the BMGR build check warns about inconsistent settings without editing the file. Selecting the same board again with `idf.py bmgr -b <board>` updates the board selection and capability settings in `sdkconfig` using the precedence above. If you omit `-D SDKCONFIG_DEFAULTS`, BMGR reuses the explicit defaults cached in the selected build directory. Other settings are preserved.
+For how defaults files are ordered during a build, see [`SDKCONFIG_DEFAULTS` Precedence](#sdkconfig_defaults-precedence).
 
 Always use `idf.py bmgr -b` or `idf.py gen-bmgr-config -b` (or `python gen_bmgr_config_codes.py`) for board switching. Using `idf.py menuconfig` may cause dependency errors.
 

@@ -5,6 +5,7 @@
 ### Bug Fixes
 
 - Honor local board component overrides when `idf.py bmgr` first downloads ESP Board Manager.
+- Recover the real project directory in `bmgr_placeholder_ext` when ESP-IDF's early `-C` parser misparses compact `-DSDKCONFIG_DEFAULTS=...` arguments, preventing placeholder actions from masking the real BMGR extension.
 
 ## 0.8.4
 

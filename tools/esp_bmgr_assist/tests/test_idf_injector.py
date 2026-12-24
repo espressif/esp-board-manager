@@ -211,6 +211,29 @@ class InjectorTests(unittest.TestCase):
             self.assertIn('global_action_callbacks', actions)
             self.assertNotIn('actions', actions)
 
+    def test_placeholder_recovers_project_dir_when_idf_py_misparses_compact_define(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            project_path = Path(temp_dir)
+            _create_project(project_path)
+            managed_root = project_path / 'managed_components' / 'espressif__esp_board_manager'
+            _create_bmgr_component(managed_root)
+
+            # ESP-IDF's early parse_project_dir treats the 'C' in -DSDKCONFIG_DEFAULTS=... as -C.
+            mangled_path = str(project_path / 'ONFIG_DEFAULTS=sdkconfig.defaults')
+            fake_loaded = types.SimpleNamespace(__file__=str(managed_root / 'idf_ext.py'))
+            argv = [
+                'idf.py',
+                '-C',
+                str(project_path),
+                '-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.ci',
+                'reconfigure',
+            ]
+            with mock.patch.object(sys, 'argv', argv), mock.patch.dict(sys.modules, {'idf_ext': fake_loaded}):
+                actions = bmgr_placeholder_ext.action_extensions({}, mangled_path)
+
+            self.assertIn('global_action_callbacks', actions)
+            self.assertNotIn('actions', actions)
+
     def test_placeholder_keeps_fake_actions_for_bmgr_when_component_is_missing(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             project_path = Path(temp_dir)

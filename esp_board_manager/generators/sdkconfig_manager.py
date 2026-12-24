@@ -90,27 +90,48 @@ def resolve_sdkconfig_defaults(
         return list(dict.fromkeys(str(path.resolve()) for path in resolved))
 
     project_defaults = project_dir / 'sdkconfig.defaults'
-    lower = [str(project_defaults)] if project_defaults.is_file() else []
-    lower.append(str(generated))
-    lower.extend(paths(os.environ.get('SDKCONFIG_DEFAULTS', '')))
-    lower = list(dict.fromkeys(lower))
+    base = [str(project_defaults)] if project_defaults.is_file() else []
+    base.append(str(generated))
+    project_resolved = str(project_defaults.resolve()) if project_defaults.is_file() else ''
+    generated_resolved = str(generated.resolve())
+    board_resolved = str(Path(board_defaults).resolve()) if board_defaults else ''
+
+    def strip_leading_base(entries: List[str]) -> List[str]:
+        rest = list(entries)
+        if rest and project_resolved and rest[0] == project_resolved:
+            if generated_resolved not in rest[1:] or (len(rest) > 1 and rest[1] == generated_resolved):
+                rest.pop(0)
+        if rest and rest[0] == generated_resolved and project_resolved not in rest[1:]:
+            rest.pop(0)
+        return rest
+
+    env_overrides = strip_leading_base(paths(os.environ.get('SDKCONFIG_DEFAULTS', '')))
 
     use_cached = explicit is None and bool(cached)
     if use_cached:
         explicit = state.get('explicit', cached)
-    overrides = paths(explicit or '')
-    if use_cached and not state and str(generated.resolve()) in overrides:
+    raw_overrides = paths(explicit or '')
+    cli_overrides = strip_leading_base(raw_overrides)
+    if use_cached and not state and generated_resolved in raw_overrides:
         # Older extensions cached the entire list without its original -D inputs.
-        overrides = [path for path in overrides if path not in lower]
-        explicit = ';'.join(overrides)
+        lower_resolved = set(env_overrides)
+        if board_resolved:
+            lower_resolved.add(board_resolved)
+        cli_overrides = [path for path in cli_overrides if path not in lower_resolved]
+        explicit = ';'.join(cli_overrides)
+
+    cli_set = set(cli_overrides)
+    env_overrides = [path for path in env_overrides if path not in cli_set]
+    higher = cli_set | set(env_overrides)
 
     automatic_board = ''
-    if board_defaults and str(Path(board_defaults).resolve()) not in overrides:
+    board_layer: List[str] = []
+    if board_defaults and board_resolved not in higher:
         automatic_board = board_defaults
-        overrides.insert(0, board_defaults)
-    overridden = {Path(path).resolve() for path in overrides}
-    lower = [path for path in lower if Path(path).resolve() not in overridden]
-    return SDKConfigDefaults(lower + overrides, explicit, automatic_board)
+        board_layer.append(board_defaults)
+
+    base = [path for path in base if str(Path(path).resolve()) not in higher]
+    return SDKConfigDefaults(base + board_layer + env_overrides + cli_overrides, explicit, automatic_board)
 
 
 def expand_sdkconfig_defaults(paths: Sequence[str], idf_target: Optional[str]) -> List[str]:

@@ -78,22 +78,29 @@ When duplicate ``CONFIG_*`` entries appear in ``board_manager.defaults``, BMGR k
 
    The ``sdkconfig.defaults.board`` and ``Kconfig.projbuild`` files listed in the ``board_amend.yaml`` manifest must be explicitly listed under ``apply:`` to be included in the merge. Files placed in the amend directory but not listed are ignored and an INFO log is emitted. See :doc:`/create-board/amend` for details.
 
+.. _sdkconfig-defaults-precedence:
+
 Build Integration: SDKCONFIG_DEFAULTS Precedence
 -------------------------------------------------
 
 During the build, ESP-IDF reads a set of ``SDKCONFIG_DEFAULTS``. The files are declared by the ``SDKCONFIG_DEFAULTS`` environment variable or CMake variable, and separated by ``;``.
 
-When the project has no ``sdkconfig``, BMGR assembles the defaults for ``idf.py build``, ``idf.py menuconfig``, and ``idf.py reconfigure``. Later entries take precedence.
+To ensure the selected board's defaults take effect while still allowing project, environment, and command-line overrides, when the project has no ``sdkconfig``, BMGR assembles ``SDKCONFIG_DEFAULTS`` for ``idf.py build``, ``idf.py menuconfig``, and ``idf.py reconfigure`` in the following default order (later entries take precedence):
 
 1. Project ``sdkconfig.defaults`` (lowest)
-2. ``components/gen_bmgr_codes/board_manager.defaults`` (board-level, including amend)
-3. Environment ``SDKCONFIG_DEFAULTS``
-4. Project-root ``board_manager.defaults.<board_name>`` (if present)
+2. ``components/gen_bmgr_codes/board_manager.defaults`` (board-level defaults, including amend)
+3. Project-root ``board_manager.defaults.<board_name>`` (if present)
+4. Environment ``SDKCONFIG_DEFAULTS``
 5. Explicit ``-D SDKCONFIG_DEFAULTS`` (highest)
 
-Use the exact name of the selected board as the suffix, including when selecting the board by index or path. For example, place ``board_manager.defaults.esp32_s3_korvo_2_3`` in the project root to set application defaults for ``esp32_s3_korvo_2_3``. If the same file is listed in ``-D SDKCONFIG_DEFAULTS``, BMGR includes it once at its position in the explicit list.
+``board_manager.defaults.<board_name>`` sets project-level Kconfig defaults for a single board. See :ref:`project-board-sdkconfig-defaults` for details and usage examples.
 
-With an existing ``sdkconfig``, the BMGR build check warns about inconsistent settings without editing the file. Selecting the same board again with ``idf.py bmgr -b <board>`` updates the board selection and capability settings in ``sdkconfig`` using the precedence above. If you omit ``-D SDKCONFIG_DEFAULTS``, BMGR reuses the explicit defaults cached in the selected build directory. Other settings are preserved.
+When passing custom defaults through ``-D SDKCONFIG_DEFAULTS`` (or the environment variable), list all required files in the desired order, or pass only the extra override files:
+
+- If ``board_manager.defaults`` and ``board_manager.defaults.<board_name>`` are omitted, or only ``sdkconfig.defaults`` appears at the front in the default order (for example, ``-D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.ci"``), BMGR inserts the board defaults in the default order above so ``sdkconfig.defaults`` does not override board settings.
+- If you specify another order in ``-D SDKCONFIG_DEFAULTS`` (for example, placing ``board_manager.defaults`` before ``sdkconfig.defaults``, or listing ``board_manager.defaults.<board_name>`` explicitly), BMGR preserves the order in ``-D`` without reordering it.
+
+With an existing ``sdkconfig``, regular builds only warn about inconsistencies without modifying ``sdkconfig``. Reselecting the same board with ``idf.py bmgr -b <board>`` updates the board selection and device/peripheral capability symbols using the precedence above (reusing the explicit defaults cached in the current build directory when ``-D SDKCONFIG_DEFAULTS`` is omitted) while preserving other settings.
 
 When switching boards, ``idf.py bmgr -b <other_board>`` regenerates ``board_manager.defaults`` and ``Kconfig.projbuild``, and backs up and cleans up the capability macros written by the previous board from the old ``sdkconfig``.
 

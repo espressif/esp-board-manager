@@ -16,6 +16,9 @@ BMGR 支持修改开发板默认配置、让同一固件适配多个硬件版本
    * - 使用场景
      - 推荐机制
      - 配置方式与生效时机
+   * - 仅需在工程中为某块开发板单独覆盖 sdkconfig 默认值（无需修改板级 YAML、设备/外设或源码）。
+     - :ref:`project-board-sdkconfig-defaults`
+     - 在工程根目录放置 ``board_manager.defaults.<board_name>``\ ，首次生成 ``sdkconfig`` 或重选同一块板时自动应用。
    * - 需要直接修改并覆盖默认配置，或是接入已知子板以及其他可复用的功能模块。
      - :ref:`生成期配置修改（amend） <board-amend>`
      - 将差异写入配置片段，生成时合并为一套配置，再构建固件。
@@ -33,6 +36,29 @@ BMGR 支持修改开发板默认配置、让同一固件适配多个硬件版本
      - 将逻辑放在板级 ``esp_board_runtime_pre_init()`` 中，BMGR 在常规资源初始化前自动执行。
 
 这些机制可以组合使用。``board_revisions`` 描述预先确定的版本差异，pre-init hook 是板级检测与适配的执行入口。可以在 hook 中选择版本，也可以调用覆盖 API 调整已有资源。
+
+.. _project-board-sdkconfig-defaults:
+
+工程单板默认配置（\ ``board_manager.defaults.<board_name>``\ ）
+----------------------------------------------------------------------------
+
+当同一工程面向多块开发板、只需要针对某块板单独覆盖工程或板级 ``sdkconfig`` 默认值（而无需修改开发板 YAML、增删设备/外设或引入源码）时，可以直接在工程根目录放置 ``board_manager.defaults.<board_name>``\ ，比创建完整的 amend 目录更轻量。
+
+放置与命名规则如下：
+
+- 文件必须放在工程根目录（与工程 ``sdkconfig.defaults`` 同级），文件名后缀须与实际选中的开发板名称完全一致（区分大小写，通过索引或路径选板时也使用该名称），例如 ``board_manager.defaults.esp32_s3_korvo_2_3``\ 。
+- 沿用 ESP-IDF 的目标芯片后缀规则，如需按芯片细分，可在同目录配套放置 ``board_manager.defaults.<board_name>.<target>``\ 。
+- 工程尚无 ``sdkconfig`` 时，执行 ``idf.py build``\ 、``idf.py menuconfig`` 或 ``idf.py reconfigure`` 会自动加载该文件；已有 ``sdkconfig`` 时，普通构建只提示配置差异，执行 ``idf.py bmgr -b <board>`` 重选同一块板时再按优先级同步。完整优先级与 ``-D SDKCONFIG_DEFAULTS`` 配合规则见 :ref:`sdkconfig-defaults-precedence`。
+
+使用方法参考如下：
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+- 同一应用工程在 ``esp32_s3_korvo_2_3`` 和 ``esp32_p4x_function_ev_board`` 上需要不同的 PSRAM 频率、分区表文件名或应用层 ``CONFIG_*`` 默认项时，分别在工程根目录放置 ``board_manager.defaults.esp32_s3_korvo_2_3`` 与 ``board_manager.defaults.esp32_p4x_function_ev_board``\ ，无需修改板包，也不必为每个板建 amend 目录。
+- 若除 Kconfig 默认项外，还需要修改板级 YAML 字段、增删设备/外设或附带源码，请使用下文的 :ref:`board-amend`。
+
+.. note::
+
+   不要在 ``board_manager.defaults.<board_name>`` 中关闭板级 YAML 依赖的 ``CONFIG_ESP_BOARD_*_SUPPORT`` 能力符号；这可能导致生成代码编译失败，且同板重选时会输出告警。如需在生成阶段移除某个设备或外设，请在板级 YAML 或 amend 中使用 ``gen_skip: true``\ 。
 
 .. _board-amend:
 
