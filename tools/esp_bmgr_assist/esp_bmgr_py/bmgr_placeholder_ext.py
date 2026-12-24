@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from esp_bmgr_py import preflight, project_integration
+from esp_bmgr_py import preflight, project_integration, project_paths
 
 # Keep in sync with esp_board_manager idf_ext.py (flag names / types).
 BMGR_PLACEHOLDER_OPTIONS: Any = [
@@ -173,7 +173,20 @@ def _resolve_actions_with_assist(base_actions: Dict[str, Any], project_path: str
     )
 
 
+def _resolve_extension_project_dir(project_path: str) -> Path:
+    candidate = project_paths.ensure_existing_directory(project_path)
+    if candidate is not None:
+        return candidate
+
+    from esp_bmgr_py import idf_injector
+
+    context = idf_injector._parse_cli_context()
+    if context.is_idf_command:
+        return context.project_path
+    return Path(project_path)
+
+
 def action_extensions(base_actions: Dict, project_path: str) -> Dict:
-    proj = Path(project_path)
+    proj = _resolve_extension_project_dir(project_path)
     root = project_integration.find_board_manager_root(proj)
-    return _resolve_actions_with_assist(base_actions, project_path, root)
+    return _resolve_actions_with_assist(base_actions, str(proj), root)

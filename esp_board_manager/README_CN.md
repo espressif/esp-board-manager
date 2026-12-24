@@ -467,6 +467,25 @@ ESP Board Manager 使用 `gen_bmgr_config_codes.py` 进行代码生成，它在�
 
 **⚠️ 重要提示：** 切换板子时，脚本会在环境清理阶段自动备份并删除现有的 `sdkconfig` 文件。这是为了防止旧板子的配置残留影响新板子的配置（例如不同芯片的 `CONFIG_IDF_TARGET`、残留的板级符号等）。备份文件为 `components/gen_bmgr_codes/sdkconfig.bmgr_board.old`。
 
+### `SDKCONFIG_DEFAULTS` 优先级
+
+为了让选中的开发板默认配置生效，同时支持按工程、环境变量和命令行逐层覆盖，在工程尚无 `sdkconfig` 时，BMGR 为 `idf.py build`、`idf.py menuconfig` 和 `idf.py reconfigure` 按以下默认顺序加载 `SDKCONFIG_DEFAULTS`（靠后的文件优先级更高）：
+
+1. 工程 `sdkconfig.defaults`（最低）
+2. `components/gen_bmgr_codes/board_manager.defaults`（板级默认，含 amend）
+3. 工程根目录下的 `board_manager.defaults.<board_name>`（如存在）
+4. 环境变量 `SDKCONFIG_DEFAULTS`
+5. 显式指定的 `-D SDKCONFIG_DEFAULTS`（最高）
+
+其中，`board_manager.defaults.<board_name>` 是可选的工程级单板配置文件：当同一工程面向多块开发板、需要针对某块板单独覆盖应用或板级 Kconfig 默认值（而无需修改板包或编写 amend）时，可直接在工程根目录放置该文件，后缀须与实际选中的开发板名称一致（例如 `board_manager.defaults.esp32_s3_korvo_2_3`）。
+
+如果需要通过 `-D SDKCONFIG_DEFAULTS`（或环境变量）传入自定义配置文件，建议按期望顺序显式列出所有需要生效的文件，或只传入额外的覆盖文件：
+
+- 如果未显式指定 `board_manager.defaults` 和 `board_manager.defaults.<board_name>`，或仅在开头按默认顺序写出了 `sdkconfig.defaults`（例如 `-D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.ci"`），BMGR 会按上述默认顺序插入板卡默认文件，不会让 `sdkconfig.defaults` 覆盖板卡配置。
+- 如果在 `-D SDKCONFIG_DEFAULTS` 中显式指定了其他顺序（例如将 `board_manager.defaults` 写在 `sdkconfig.defaults` 之前，或显式列出 `board_manager.defaults.<board_name>`），BMGR 会保留 `-D` 中的顺序，不再重排。
+
+工程已有 `sdkconfig` 时，普通构建只会提示配置差异而不修改 `sdkconfig`。使用 `idf.py bmgr -b <board>` 重选同一块开发板时，BMGR 会按上述优先级同步选板与设备/外设能力符号（未传 `-D SDKCONFIG_DEFAULTS` 时复用当前构建目录中缓存的显式列表），其他配置项保持不变。
+
 ## 自定义板子
 
 `esp_board_manager` 支持模块化定制自己的开发板，具体的使用方法请参考：[创建开发板指南](https://docs.espressif.com/projects/esp-board-manager/zh_CN/latest/create-board/index.html)
@@ -477,6 +496,7 @@ ESP Board Manager 使用 `gen_bmgr_config_codes.py` 进行代码生成，它在�
 
 BMGR 支持以下配置机制：
 
+- **工程级单板默认配置（`board_manager.defaults.<board_name>`）**：在工程根目录按开发板名放置 `sdkconfig` 默认值文件，仅需覆盖单板 Kconfig 默认项时无需修改板包或编写 amend。
 - **生成期配置扩展（amend）**：通过 `apply:` 合并配置片段，覆盖已有字段、追加设备或外设，并引入源码和构建配置。可用于项目配置定制、子板适配和跨开发板复用功能模块，合并结果在生成时确定。
 - **多版本配置（board revisions）**：通过 `board_revisions:` 生成基础配置和各版本差异，在同一固件中共存，由板级代码在运行时选择应用。
 - **运行时覆盖**：通过 `override_config` / `set_ops` 覆盖已有资源的 config/ops；需要维护运行时资源节点时，可使用可写 descriptor 表。
@@ -607,20 +627,10 @@ export ESP_BOARD_MANAGER_SKIP_SOC_CAPABILITY_CHECK=1
 
 **重要提示**：切换板子时，脚本会自动：
 
-1. 将 `sdkconfig` 备份到 `components/gen_bmgr_codes/sdkconfig.bmgr_board.old` 并删除原文件，以防止旧板子的配置残留（例如不同芯片的 CONFIG_IDF_TARGET、不同板子的设备使能配置等）影响新板子
+1. 将 `sdkconfig` 备份到 `components/gen_bmgr_codes/sdkconfig.bmgr_board.old` 并删除原文件，以防止旧板子的配置残留（例如不同芯片的 `CONFIG_IDF_TARGET`、不同板子的设备使能配置等）影响新板子
 2. 根据 `boards/<board_name>/sdkconfig.defaults.board` 生成 `board_manager.defaults` 文件，包含板子特定配置
 
-当工程没有 `sdkconfig` 时，BMGR 为 `idf.py build`、`idf.py menuconfig` 和 `idf.py reconfigure` 组装默认值文件列表。靠后的文件优先级更高。
-
-1. 工程 `sdkconfig.defaults`
-2. 生成的 `board_manager.defaults`（含 amend）
-3. 环境变量 `SDKCONFIG_DEFAULTS`
-4. 工程根目录下的 `board_manager.defaults.<board_name>`（如存在）
-5. 显式指定的 `-D SDKCONFIG_DEFAULTS`
-
-文件后缀须与实际选中的开发板名称完全一致。如果 `-D SDKCONFIG_DEFAULTS` 也列出了同一路径，该文件仅按其在显式列表中的位置加载一次。
-
-已有 `sdkconfig` 时，普通构建中的 BMGR 检查只提示配置差异。用 `idf.py bmgr -b <board>` 重选同一块板时，BMGR 按上述优先级更新 `sdkconfig` 中的选板和设备、外设能力配置，保留其他设置。未传入 `-D SDKCONFIG_DEFAULTS` 时，BMGR 会复用当前构建目录中缓存的显式默认值文件列表。
+构建时默认值配置文件的优先级规则见 [`SDKCONFIG_DEFAULTS` 优先级](#sdkconfig_defaults-优先级)。
 
 切换板子时请始终使用 `idf.py bmgr -b` 或 `idf.py gen-bmgr-config -b`（或 `python gen_bmgr_config_codes.py`）。使用 `idf.py menuconfig` 可能导致依赖错误。
 

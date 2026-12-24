@@ -309,11 +309,7 @@ def test_same_board_rerun_respects_sdkconfig_defaults(
     generate()
     symbol = 'CONFIG_ESP_BOARD_DEV_POWER_CTRL_SUPPORT'
     board_defaults = project / f'board_manager.defaults.{board.name}'
-    if source != 'environment':
-        board_defaults.write_text(f'{symbol}=n\n', encoding='utf-8')
-    else:
-        (board / 'sdkconfig.defaults.board').write_text(f'{symbol}=n\n', encoding='utf-8')
-        generate()
+    board_defaults.write_text(f'{symbol}=n\n', encoding='utf-8')
 
     override = project / 'custom.defaults'
     if target_specific:
@@ -512,6 +508,31 @@ def test_extension_returns_no_callback_when_bmgr_action_already_loaded(bmgr_root
     assert ext['actions'] == {}
     assert ext['global_action_callbacks'] == []
 
+
+def test_extension_replaces_assist_placeholder_actions(bmgr_root, tmp_path):
+    _, idf_ext = _load_callback(bmgr_root, tmp_path)
+
+    def _placeholder_bmgr_callback(*_args, **_kwargs):
+        raise AssertionError('placeholder should be replaced by real bmgr action')
+
+    _placeholder_bmgr_callback.__module__ = 'esp_bmgr_py.bmgr_placeholder_ext'
+
+    ext = idf_ext.action_extensions(
+        {
+            'actions': {
+                'bmgr': {'callback': _placeholder_bmgr_callback},
+                'gen-bmgr-config': {'callback': _placeholder_bmgr_callback},
+            },
+            'global_action_callbacks': [object()],
+        },
+        str(tmp_path),
+    )
+
+    assert 'bmgr' in ext['actions']
+    assert 'gen-bmgr-config' in ext['actions']
+    assert ext['actions']['bmgr']['callback'] is not _placeholder_bmgr_callback
+    assert len(ext['global_action_callbacks']) == 1
+
 def test_set_target_runs_sdkconfig_check_when_sdkconfig_present(bmgr_root, tmp_path, capsys):
     """Like build, set-target runs warn-only sdkconfig consistency when sdkconfig exists."""
     project_dir = _make_project(tmp_path, with_sdkconfig=True)
@@ -665,8 +686,8 @@ def test_callback_merges_and_rewrites_sdkconfig_defaults_from_define_cache_entry
     assert defaults == [
         str(project_dir / 'sdkconfig.defaults'),
         str(project_dir / 'components' / 'gen_bmgr_codes' / 'board_manager.defaults'),
-        str(env_defaults),
         str(board_defaults),
+        str(env_defaults),
         str(cache_defaults),
         str(nested_defaults),
     ]
@@ -696,8 +717,8 @@ def test_callback_merges_cached_defaults_when_reusing_build_directory(bmgr_root,
     defaults = ';'.join(str(path) for path in (
         project_defaults,
         project_dir / 'components' / 'gen_bmgr_codes' / 'board_manager.defaults',
-        env_defaults,
         board_defaults,
+        env_defaults,
         cli_defaults,
     ))
     assert global_args['define_cache_entry'] == [f'SDKCONFIG_DEFAULTS={defaults}']
@@ -781,6 +802,201 @@ def test_callback_loads_duplicate_paths_in_explicit_defaults_order(bmgr_root, tm
     ]
     assert os.environ['SDKCONFIG_DEFAULTS'].split(';') == defaults
     assert global_args['define_cache_entry'] == [f'SDKCONFIG_DEFAULTS={";".join(defaults)}']
+
+
+@pytest.mark.parametrize(
+    ('env_entries', 'cli_entries', 'expected_order'),
+    [
+        ([], ['sdkconfig.defaults'], ['A', 'B', 'D']),
+        ([], ['sdkconfig.defaults', 'sdkconfig.ci'], ['A', 'B', 'D', 'C']),
+        (['sdkconfig.env'], ['sdkconfig.defaults', 'sdkconfig.ci'], ['A', 'B', 'D', 'E', 'C']),
+        (
+            [],
+            ['sdkconfig.defaults', 'components/gen_bmgr_codes/board_manager.defaults', 'sdkconfig.ci'],
+            ['A', 'B', 'D', 'C'],
+        ),
+        (
+            [],
+            ['components/gen_bmgr_codes/board_manager.defaults', 'sdkconfig.ci'],
+            ['A', 'B', 'D', 'C'],
+        ),
+        (
+            ['sdkconfig.defaults', 'components/gen_bmgr_codes/board_manager.defaults'],
+            [],
+            ['A', 'B', 'D'],
+        ),
+        (['sdkconfig.ci'], [], ['A', 'B', 'D', 'C']),
+        (
+            [],
+            ['components/gen_bmgr_codes/board_manager.defaults', 'sdkconfig.defaults'],
+            ['D', 'B', 'A'],
+        ),
+        (
+            ['sdkconfig.env'],
+            ['components/gen_bmgr_codes/board_manager.defaults', 'sdkconfig.defaults'],
+            ['D', 'E', 'B', 'A'],
+        ),
+        (
+            [],
+            ['sdkconfig.defaults', 'sdkconfig.ci', 'components/gen_bmgr_codes/board_manager.defaults'],
+            ['D', 'A', 'C', 'B'],
+        ),
+        ([], ['sdkconfig.ci', 'sdkconfig.defaults'], ['B', 'D', 'C', 'A']),
+        (
+            [],
+            ['sdkconfig.ci', 'components/gen_bmgr_codes/board_manager.defaults'],
+            ['A', 'D', 'C', 'B'],
+        ),
+        (
+            [],
+            [
+                'board_manager.defaults.test_board',
+                'components/gen_bmgr_codes/board_manager.defaults',
+                'sdkconfig.defaults',
+            ],
+            ['D', 'B', 'A'],
+        ),
+        ([], ['sdkconfig.ci', 'board_manager.defaults.test_board'], ['A', 'B', 'C', 'D']),
+        (
+            ['components/gen_bmgr_codes/board_manager.defaults', 'sdkconfig.defaults'],
+            [],
+            ['D', 'B', 'A'],
+        ),
+    ],
+    ids=[
+        'cli-project-defaults-only',
+        'cli-project-defaults-and-ci',
+        'env-and-cli-project-defaults-with-ci',
+        'cli-project-generated-ci',
+        'cli-generated-ci',
+        'env-project-and-generated',
+        'env-ci-overrides-board-defaults',
+        'cli-explicit-reversed-b-a',
+        'env-and-cli-explicit-reversed-b-a',
+        'cli-explicit-a-c-b-intact',
+        'cli-explicit-c-a',
+        'cli-explicit-c-b',
+        'cli-explicit-d-b-a',
+        'cli-explicit-c-d',
+        'env-explicit-reversed-b-a',
+    ],
+)
+def test_callback_orders_leading_base_and_explicit_custom_defaults(
+    bmgr_root, tmp_path, monkeypatch, env_entries, cli_entries, expected_order,
+):
+    project_dir = _make_project(tmp_path, with_sdkconfig=False)
+    project_defaults = project_dir / 'sdkconfig.defaults'
+    generated_defaults = project_dir / 'components' / 'gen_bmgr_codes' / 'board_manager.defaults'
+    board_defaults = project_dir / 'board_manager.defaults.test_board'
+    env_defaults = project_dir / 'sdkconfig.env'
+    ci_defaults = project_dir / 'sdkconfig.ci'
+    for defaults_file in (project_defaults, board_defaults, env_defaults, ci_defaults):
+        defaults_file.touch()
+
+    by_key = {
+        'A': str(project_defaults),
+        'B': str(generated_defaults),
+        'D': str(board_defaults),
+        'E': str(env_defaults),
+        'C': str(ci_defaults),
+    }
+
+    callback, _ = _load_callback(bmgr_root, project_dir)
+    if env_entries:
+        monkeypatch.setenv('SDKCONFIG_DEFAULTS', ';'.join(env_entries))
+    else:
+        monkeypatch.delenv('SDKCONFIG_DEFAULTS', raising=False)
+
+    define_entries = [f'SDKCONFIG_DEFAULTS={";".join(cli_entries)}'] if cli_entries else []
+    global_args = {'project_dir': str(project_dir), 'define_cache_entry': define_entries}
+
+    callback(None, global_args, [_Task('build')])
+
+    expected = [by_key[key] for key in expected_order]
+    assert os.environ['SDKCONFIG_DEFAULTS'].split(';') == expected
+    if cli_entries:
+        assert global_args['define_cache_entry'] == [f'SDKCONFIG_DEFAULTS={";".join(expected)}']
+    else:
+        assert global_args['define_cache_entry'] == []
+
+
+def test_callback_preserves_missing_project_defaults_in_explicit_cli(bmgr_root, tmp_path, monkeypatch):
+    project_dir = _make_project(tmp_path, with_sdkconfig=False)
+    generated_defaults = project_dir / 'components' / 'gen_bmgr_codes' / 'board_manager.defaults'
+    missing_defaults = project_dir / 'sdkconfig.defaults'
+    assert not missing_defaults.exists()
+
+    callback, _ = _load_callback(bmgr_root, project_dir)
+    monkeypatch.delenv('SDKCONFIG_DEFAULTS', raising=False)
+    global_args = {
+        'project_dir': str(project_dir),
+        'define_cache_entry': ['SDKCONFIG_DEFAULTS=sdkconfig.defaults'],
+    }
+
+    callback(None, global_args, [_Task('build')])
+
+    expected = [str(generated_defaults), str(missing_defaults.resolve())]
+    assert os.environ['SDKCONFIG_DEFAULTS'].split(';') == expected
+    assert global_args['define_cache_entry'] == [f'SDKCONFIG_DEFAULTS={";".join(expected)}']
+
+
+@pytest.mark.parametrize(
+    ('cli_value', 'with_board', 'without_board'),
+    [
+        ('sdkconfig.defaults;sdkconfig.ci', ['A', 'B', 'D', 'C'], ['A', 'B', 'C']),
+        ('components/gen_bmgr_codes/board_manager.defaults;sdkconfig.defaults', ['D', 'B', 'A'], ['B', 'A']),
+    ],
+    ids=['leading-base-with-ci', 'explicit-reversed-b-a'],
+)
+def test_callback_reuses_cached_cli_when_base_defaults_were_included(
+    bmgr_root, tmp_path, monkeypatch, cli_value, with_board, without_board,
+):
+    project_dir = _make_project(tmp_path, with_sdkconfig=False)
+    build_dir = project_dir / 'build'
+    (build_dir / 'config').mkdir(parents=True)
+    cache_file = build_dir / 'CMakeCache.txt'
+    project_defaults = project_dir / 'sdkconfig.defaults'
+    generated_defaults = project_dir / 'components' / 'gen_bmgr_codes' / 'board_manager.defaults'
+    board_defaults = project_dir / 'board_manager.defaults.test_board'
+    ci_defaults = project_dir / 'sdkconfig.ci'
+    for defaults_file in (project_defaults, board_defaults, ci_defaults):
+        defaults_file.touch()
+
+    by_key = {
+        'A': str(project_defaults),
+        'B': str(generated_defaults),
+        'D': str(board_defaults),
+        'C': str(ci_defaults),
+    }
+
+    callback, idf_ext = _load_callback(bmgr_root, project_dir)
+    monkeypatch.delenv('SDKCONFIG_DEFAULTS', raising=False)
+
+    def reconfigure(define_cache_entry):
+        monkeypatch.setattr(idf_ext, '_GLOBAL_CALLBACK_RUN_KEYS', set())
+        args = {'project_dir': str(project_dir), 'define_cache_entry': define_cache_entry}
+        with click.Context(click.Command('reconfigure')) as ctx:
+            callback(ctx, args, [_Task('reconfigure')])
+            if define_cache_entry:
+                merged = define_cache_entry[0].partition('=')[2]
+                cache_file.write_text(f'SDKCONFIG_DEFAULTS:UNINITIALIZED={merged}\n', encoding='utf-8')
+        return define_cache_entry
+
+    expected_with_board = ';'.join(by_key[key] for key in with_board)
+    expected_without_board = ';'.join(by_key[key] for key in without_board)
+    assert reconfigure([f'SDKCONFIG_DEFAULTS={cli_value}']) == [
+        f'SDKCONFIG_DEFAULTS={expected_with_board}',
+    ]
+
+    sdkconfig = project_dir / 'sdkconfig'
+    sdkconfig.write_text('CONFIG_ESP_BOARD_TEST_BOARD=y\n', encoding='utf-8')
+    board_defaults.unlink()
+    assert reconfigure([]) == [f'SDKCONFIG_DEFAULTS={expected_without_board}']
+
+    sdkconfig.unlink()
+    board_defaults.touch()
+    assert reconfigure([]) == [f'SDKCONFIG_DEFAULTS={expected_with_board}']
+    assert os.environ['SDKCONFIG_DEFAULTS'] == expected_with_board
 
 
 @pytest.mark.parametrize('has_metadata', [True, False], ids=['metadata', 'legacy-defaults'])
